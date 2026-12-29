@@ -121,7 +121,7 @@ struct HealthCheckView: View {
                     EmptyStateView(
                         symbol: "checkmark.seal",
                         title: "没有需要处理的问题",
-                        message: "PATH、登录 shell、nvm 默认版本、npm 源与后台服务均未发现异常。",
+                        message: "PATH、登录 shell、nvm / fnm 默认版本、npm 源与后台服务均未发现异常。",
                         compact: true
                     )
                 }
@@ -260,7 +260,7 @@ struct HealthCheckView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     KeyValueRow(label: "数据来源") {
-                        Text("只读检查登录 shell PATH、Homebrew、nvm、Node 全局包、~/.npmrc 的 registry 行与 ~/Library/LaunchAgents。不会自动安装软件或修改系统配置。")
+                        Text("只读检查登录 shell PATH、Homebrew、nvm / fnm、Node 全局包、~/.npmrc 的 registry 行与 ~/Library/LaunchAgents。不会自动安装软件或修改系统配置。")
                             .font(ESFont.body(12))
                             .foregroundStyle(ESColor.textSecondary)
                             .lineSpacing(2)

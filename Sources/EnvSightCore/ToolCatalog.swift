@@ -118,7 +118,7 @@ enum ToolCatalog {
         // MARK: 运行时
         list.append(CatalogEntry(
             id: "node", name: "Node.js", command: "node", category: .runtime,
-            summary: "JavaScript 运行时。通过 nvm 可以同时安装多个版本，并在版本页切换默认版本。",
+            summary: "JavaScript 运行时。通过 nvm 或 fnm 可以同时安装多个版本，并在版本页切换默认版本。",
             homepage: "https://nodejs.org", installCommand: "nvm install --lts",
             brewExact: ["node"], brewPrefixes: ["node@"], nvmSpecial: .node
         ))
@@ -186,7 +186,7 @@ enum ToolCatalog {
         ))
         list.append(CatalogEntry(
             id: "fnm", name: "fnm", command: "fnm", category: .versionManager,
-            summary: "用 Rust 编写的快速 Node 版本管理器，可作为 nvm 的替代品。",
+            summary: "用 Rust 编写的快速 Node 版本管理器，可作为 nvm 的替代品；EnvSight 支持检测、切换默认版本与安装/卸载 Node。",
             homepage: "https://github.com/Schniz/fnm", installCommand: "brew install fnm",
             brewExact: ["fnm"], versionArgs: ["--version"], featuredMissing: true
         ))
@@ -230,7 +230,7 @@ enum ToolCatalog {
         // MARK: 包管理
         list.append(CatalogEntry(
             id: "npm", name: "npm", command: "npm", commands: ["npm", "npx"], category: .packageManager,
-            summary: "Node.js 包管理器。nvm 下每个 Node 版本都有独立的 npm 与全局包目录。",
+            summary: "Node.js 包管理器。nvm / fnm 下每个 Node 版本都有独立的 npm 与全局包目录。",
             homepage: "https://www.npmjs.com", installCommand: "随 Node.js 安装",
             npmPackages: ["npm"], nvmSpecial: .npm
         ))

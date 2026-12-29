@@ -160,3 +160,164 @@ public enum NVMDefaultManager {
         }
     }
 }
+
+// MARK: - fnm 默认版本管理
+
+public struct FNMDefaultResult: Sendable {
+    public let previousRaw: String?
+    public let newRaw: String
+    public let backupPath: String?
+    public let defaultAliasPath: String
+
+    public init(previousRaw: String?, newRaw: String, backupPath: String?, defaultAliasPath: String) {
+        self.previousRaw = previousRaw
+        self.newRaw = newRaw
+        self.backupPath = backupPath
+        self.defaultAliasPath = defaultAliasPath
+    }
+}
+
+public enum FNMDefaultError: LocalizedError {
+    case invalidVersion(String)
+    case versionNotInstalled(String)
+    case writeFailed(String)
+    case verificationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidVersion(let value):
+            return "无效的 Node 版本：\(value)"
+        case .versionNotInstalled(let version):
+            return "未找到已安装的 Node 版本：\(version)"
+        case .writeFailed(let reason):
+            return "写入 fnm 默认版本失败：\(reason)"
+        case .verificationFailed(let reason):
+            return "写入 fnm 默认版本后校验失败，已恢复原值：\(reason)"
+        }
+    }
+}
+
+/// 直接维护 fnm 的 aliases/default 符号链接（等价于 `fnm default <version>`），
+/// 这样即使 fnm 可执行文件不在当前进程 PATH 中也能安全切换默认版本。
+public enum FNMDefaultManager {
+    public static func defaultFnmDir(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent(".local/share/fnm")
+    }
+
+    public static func aliasFilePath(fnmDir: URL) -> String {
+        fnmDir.appendingPathComponent("aliases/default").path
+    }
+
+    /// 备份放在 aliases/ 之外，避免 fnm 把备份文件当成真实别名，并在卸载版本时一并清理。
+    public static func backupFilePath(fnmDir: URL) -> String {
+        fnmDir.appendingPathComponent(".envsight/default.envsight.bak").path
+    }
+
+    @discardableResult
+    public static func setDefault(version rawVersion: String, fnmDir: URL = defaultFnmDir()) throws -> FNMDefaultResult {
+        let trimmed = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? String(trimmed.dropFirst()) : trimmed
+        let pattern = #"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$"#
+        guard digits.range(of: pattern, options: .regularExpression) != nil else {
+            throw FNMDefaultError.invalidVersion(rawVersion)
+        }
+
+        let fm = FileManager.default
+        let installationDir = fnmDir.appendingPathComponent("node-versions/v\(digits)/installation")
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: installationDir.path, isDirectory: &isDir), isDir.boolValue else {
+            throw FNMDefaultError.versionNotInstalled("v\(digits)")
+        }
+
+        let aliasDir = fnmDir.appendingPathComponent("aliases")
+        let aliasFile = aliasDir.appendingPathComponent("default")
+        let backupDir = fnmDir.appendingPathComponent(".envsight")
+        let backupFile = backupDir.appendingPathComponent("default.envsight.bak")
+        do {
+            try fm.createDirectory(at: aliasDir, withIntermediateDirectories: true)
+        } catch {
+            throw FNMDefaultError.writeFailed(error.localizedDescription)
+        }
+
+        let previousLink = try? fm.destinationOfSymbolicLink(atPath: aliasFile.path)
+        let previousData: Data? = previousLink == nil ? fm.contents(atPath: aliasFile.path) : nil
+        let previousRaw: String? = previousLink
+            ?? previousData.flatMap { String(data: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var backupPath: String?
+        do {
+            if let previousLink {
+                try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+                try removeExisting(at: backupFile)
+                try fm.createSymbolicLink(atPath: backupFile.path, withDestinationPath: previousLink)
+                backupPath = backupFile.path
+            } else if let previousData {
+                try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+                try removeExisting(at: backupFile)
+                try previousData.write(to: backupFile, options: .atomic)
+                backupPath = backupFile.path
+            }
+        } catch {
+            throw FNMDefaultError.writeFailed("备份原默认版本失败：\(error.localizedDescription)")
+        }
+
+        do {
+            try removeExisting(at: aliasFile)
+            try fm.createSymbolicLink(atPath: aliasFile.path, withDestinationPath: installationDir.path)
+        } catch {
+            try? restore(previousLink: previousLink, previousData: previousData, to: aliasFile)
+            throw FNMDefaultError.writeFailed(error.localizedDescription)
+        }
+
+        // 回读校验：确认 aliases/default 指向目标版本的 installation 目录。
+        do {
+            let destination = try fm.destinationOfSymbolicLink(atPath: aliasFile.path)
+            let standardized = URL(fileURLWithPath: destination).standardizedFileURL.path
+            let expected = installationDir.standardizedFileURL.path
+            guard standardized == expected,
+                  let resolved = SystemPathClassifier.nodeVersion(fromFNMExecutablePath: standardized),
+                  resolved == "v\(digits)" else {
+                try? restore(previousLink: previousLink, previousData: previousData, to: aliasFile)
+                throw FNMDefaultError.verificationFailed("默认版本未解析为目标版本 v\(digits)")
+            }
+        } catch let error as FNMDefaultError {
+            throw error
+        } catch {
+            try? restore(previousLink: previousLink, previousData: previousData, to: aliasFile)
+            throw FNMDefaultError.verificationFailed(error.localizedDescription)
+        }
+
+        return FNMDefaultResult(
+            previousRaw: previousRaw,
+            newRaw: "v\(digits)",
+            backupPath: backupPath,
+            defaultAliasPath: aliasFile.path
+        )
+    }
+
+    private static func removeExisting(at url: URL) throws {
+        let fm = FileManager.default
+        let isLink = (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil
+        if isLink {
+            try fm.removeItem(at: url)
+            return
+        }
+        guard fm.fileExists(atPath: url.path) else { return }
+        let attributes = try fm.attributesOfItem(atPath: url.path)
+        guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
+            throw FNMDefaultError.writeFailed("拒绝覆盖非符号链接或普通文件：\(url.path)")
+        }
+        try fm.removeItem(at: url)
+    }
+
+    private static func restore(previousLink: String?, previousData: Data?, to url: URL) throws {
+        let fm = FileManager.default
+        try removeExisting(at: url)
+        if let previousLink {
+            try fm.createSymbolicLink(atPath: url.path, withDestinationPath: previousLink)
+        } else if let previousData {
+            try previousData.write(to: url, options: .atomic)
+        }
+    }
+}

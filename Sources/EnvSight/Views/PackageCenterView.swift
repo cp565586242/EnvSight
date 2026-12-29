@@ -36,9 +36,9 @@ struct PackageCenterView: View {
                 packages.loadIfNeeded(snapshot: snapshot)
             }
         }
-        .onChange(of: state.snapshot?.nvm.versions.map(\.version) ?? []) { _ in
+        .onChange(of: state.snapshot?.nodeManager.versions.map(\.version) ?? []) { _ in
             if let snapshot = state.snapshot {
-                packages.normalizeTarget(availableVersions: snapshot.nvm.versions.map(\.version))
+                packages.normalizeTarget(availableVersions: snapshot.nodeManager.versions.map(\.version))
             }
         }
     }
@@ -49,7 +49,7 @@ struct PackageCenterView: View {
                 Text("安装中心")
                     .font(ESFont.display(27))
                     .foregroundStyle(ESColor.textPrimary)
-                Text("在线浏览并安装、更新、卸载 nvm、npm 与 Homebrew 软件。所有写操作都会先以中文确认，不调用 sudo，并记录到操作日志。")
+                Text("在线浏览并安装、更新、卸载 Node 版本（nvm / fnm）、npm 与 Homebrew 软件。所有写操作都会先以中文确认，不调用 sudo，并记录到操作日志。")
                     .font(ESFont.body(13))
                     .foregroundStyle(ESColor.textSecondary)
             }
@@ -116,7 +116,7 @@ struct PackageCenterView: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(ESColor.textTertiary)
                 .padding(.top, 1)
-            Text("安全边界：所有安装、更新与卸载都需要在中文确认浮层中确认后执行；命令以参数数组方式直接调用 nvm.sh、npm 与 brew，不调用 sudo。完整输出记录在 ~/Library/Logs/EnvSight/actions.log。npm 包的安装脚本可能在你的用户权限下运行，请确认包名与来源可信。")
+            Text("安全边界：所有安装、更新与卸载都需要在中文确认浮层中确认后执行；命令以参数数组方式直接调用 nvm.sh、fnm、npm 与 brew，不调用 sudo。完整输出记录在 ~/Library/Logs/EnvSight/actions.log。npm 包的安装脚本可能在你的用户权限下运行，请确认包名与来源可信。")
                 .font(ESFont.caption(10.5, weight: .regular))
                 .foregroundStyle(ESColor.textTertiary)
                 .lineSpacing(2)
@@ -308,16 +308,18 @@ struct NodePackageTab: View {
     var body: some View {
         if let snapshot = state.snapshot {
             VStack(alignment: .leading, spacing: 22) {
-                nvmCard(snapshot)
+                managerCard(snapshot)
                 installedSection(snapshot)
                 onlineSection(snapshot)
             }
         }
     }
 
-    private func nvmCard(_ snapshot: ScanSnapshot) -> some View {
-        let nvm = snapshot.nvm
-        let record = snapshot.brewFormulae.first(where: { $0.name == "nvm" })
+    private func managerCard(_ snapshot: ScanSnapshot) -> some View {
+        let manager = snapshot.nodeManager
+        let managerName = manager.displayName
+        let formulaName = manager.kind.brewFormula
+        let record = snapshot.brewFormulae.first(where: { $0.name == formulaName })
         let installedVersion = record?.primaryVersion
         let latestVersion = record.flatMap { packages.brewLatestVersion(for: $0) }
         let hasUpdate = record.map { packages.brewNeedsUpdate($0) } ?? false
@@ -332,10 +334,10 @@ struct NodePackageTab: View {
                 )
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
-                        Text("nvm")
+                        Text(managerName)
                             .font(ESFont.title(16))
                             .foregroundStyle(ESColor.textPrimary)
-                        if nvm.isInstalled {
+                        if manager.isInstalled {
                             if let installedVersion {
                                 Text(installedVersion)
                                     .font(ESFont.mono(11.5, weight: .medium))
@@ -358,7 +360,7 @@ struct NodePackageTab: View {
                             Badge(text: "未安装", foreground: ESColor.textSecondary, background: ESColor.surfaceMuted)
                         }
                     }
-                    Text(nvmSummary(snapshot))
+                    Text(managerSummary(manager))
                         .font(ESFont.body(11.5))
                         .foregroundStyle(ESColor.textSecondary)
                         .lineLimit(2)
@@ -366,31 +368,31 @@ struct NodePackageTab: View {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 5) {
-                    if nvm.isInstalled {
+                    if manager.isInstalled {
                         if record != nil, hasUpdate {
-                            ActionButton(title: "更新 nvm", symbol: "arrow.up.circle", kind: .secondary, size: .small) {
-                                state.requestUpdateBrew(formula: "nvm")
+                            ActionButton(title: "更新 \(managerName)", symbol: "arrow.up.circle", kind: .secondary, size: .small) {
+                                state.requestUpdateBrew(formula: formulaName)
                             }
                         } else if record == nil {
-                            Text("由 nvm 脚本管理")
+                            Text(manager.kind == .nvm ? "由 nvm 脚本管理" : "由 fnm 可执行文件管理")
                                 .font(ESFont.caption(10.5, weight: .regular))
                                 .foregroundStyle(ESColor.textTertiary)
                         } else {
-                            Text("nvm 已是最新")
+                            Text("\(managerName) 已是最新")
                                 .font(ESFont.caption(10.5, weight: .regular))
                                 .foregroundStyle(ESColor.textTertiary)
                         }
                     } else if snapshot.brewInstalled {
-                        ActionButton(title: "通过 Homebrew 安装 nvm", symbol: "arrow.down.circle", kind: .primary, size: .small) {
-                            state.requestInstallBrew(formula: "nvm")
+                        ActionButton(title: "通过 Homebrew 安装 \(managerName)", symbol: "arrow.down.circle", kind: .primary, size: .small) {
+                            state.requestInstallBrew(formula: formulaName)
                         }
                     } else {
                         ActionButton(title: "复制安装命令", symbol: "doc.on.doc", kind: .secondary, size: .small) {
-                            state.copyText("brew install nvm", successTitle: "已复制 nvm 安装命令")
+                            state.copyText("brew install \(formulaName)", successTitle: "已复制 \(managerName) 安装命令")
                         }
                     }
-                    if nvm.isInstalled {
-                        Text(ShellPathParser.abbreviateHome(nvm.nvmDir))
+                    if manager.isInstalled {
+                        Text(ShellPathParser.abbreviateHome(manager.rootDir))
                             .font(ESFont.mono(10))
                             .foregroundStyle(ESColor.textTertiary)
                             .lineLimit(1)
@@ -401,40 +403,41 @@ struct NodePackageTab: View {
         }
     }
 
-    private func nvmSummary(_ snapshot: ScanSnapshot) -> String {
-        let nvm = snapshot.nvm
-        if nvm.isInstalled {
-            let defaultText = nvm.defaultVersion ?? "未设置"
-            let activeText = nvm.activeVersion ?? "无"
-            return "Node 版本管理器 · 已安装 \(nvm.versions.count) 个版本 · 默认 \(defaultText) · 当前 PATH \(activeText)"
+    private func managerSummary(_ manager: NodeManagerInfo) -> String {
+        if manager.isInstalled {
+            let defaultText = manager.defaultVersion ?? "未设置"
+            let activeText = manager.activeVersion ?? "无"
+            return "Node 版本管理器 · 已安装 \(manager.versions.count) 个版本 · 默认 \(defaultText) · 当前 PATH \(activeText)"
         }
-        return "Node 版本管理器。nvm 以 shell 函数形式加载，需在 ~/.zshrc 中加载 nvm.sh；安装后重新扫描即可在这里安装、切换与卸载 Node 版本。"
+        switch manager.kind {
+        case .nvm:
+            return "Node 版本管理器。nvm 以 shell 函数形式加载，需在 ~/.zshrc 中加载 nvm.sh；安装后重新扫描即可在这里安装、切换与卸载 Node 版本。"
+        case .fnm:
+            return "Node 版本管理器。需安装 fnm 并在 ~/.zshrc 中执行 eval \"$(fnm env --use-on-cd)\"；安装后重新扫描即可在这里安装、切换与卸载 Node 版本。"
+        }
     }
 
-    private var nvmReady: Bool {
-        guard let snapshot = state.snapshot else { return false }
-        let nvm = snapshot.nvm
-        guard nvm.isInstalled else { return false }
-        if let script = nvm.nvmScriptPath, FileManager.default.fileExists(atPath: script) { return true }
-        return FileManager.default.fileExists(atPath: nvm.nvmDir + "/nvm.sh")
+    private var managerReady: Bool {
+        state.snapshot?.nodeManager.isReady ?? false
     }
 
     private func installedSection(_ snapshot: ScanSnapshot) -> some View {
-        let versions = snapshot.nvm.versions
+        let manager = snapshot.nodeManager
+        let versions = manager.versions
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
                 title: "已安装的 Node 版本",
                 count: versions.count,
-                caption: versions.isEmpty ? nil : "默认 \(snapshot.nvm.defaultVersion ?? "未设置") · 多版本并存"
+                caption: versions.isEmpty ? nil : "默认 \(manager.defaultVersion ?? "未设置") · 多版本并存"
             )
             if versions.isEmpty {
                 Card(padding: 6) {
                     EmptyStateView(
                         symbol: "cube",
-                        title: snapshot.nvm.isInstalled ? "还没有安装 Node 版本" : "未检测到 nvm",
-                        message: snapshot.nvm.isInstalled
+                        title: manager.isInstalled ? "还没有安装 Node 版本" : "未检测到 nvm 或 fnm",
+                        message: manager.isInstalled
                             ? "从下方在线列表选择版本安装；安装后可在这里设为默认或卸载。"
-                            : "请先安装 nvm 并在 ~/.zshrc 中加载 nvm.sh，然后重新扫描。",
+                            : "请先安装 nvm 或 fnm（例如 brew install fnm）并完成 shell 配置，然后重新扫描。",
                         compact: true
                     )
                 }
@@ -442,7 +445,7 @@ struct NodePackageTab: View {
                 Card(padding: 0) {
                     VStack(spacing: 0) {
                         ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
-                            InstalledNodeRow(version: version)
+                            InstalledNodeRow(version: version, managerName: manager.displayName)
                             if index < versions.count - 1 {
                                 Hairline().padding(.horizontal, 14)
                             }
@@ -454,8 +457,9 @@ struct NodePackageTab: View {
     }
 
     private func onlineSection(_ snapshot: ScanSnapshot) -> some View {
+        let manager = snapshot.nodeManager
         let rows = packages.filteredNodeReleases
-        let ready = nvmReady
+        let ready = managerReady
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
                 title: "在线 Node 版本",
@@ -476,7 +480,7 @@ struct NodePackageTab: View {
                 }
                 Spacer(minLength: 8)
                 if !ready {
-                    Text("需先安装并加载 nvm 才能安装 Node 版本")
+                    Text("需先安装并配置 \(manager.displayName) 才能安装 Node 版本")
                         .font(ESFont.caption(10.5, weight: .regular))
                         .foregroundStyle(ESColor.amber)
                 } else if !packages.nodeReleases.isEmpty {
@@ -519,11 +523,12 @@ struct NodePackageTab: View {
                 Card(padding: 0) {
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, release in
-                            let installed = snapshot.nvm.versions.contains(where: { $0.version == release.version })
+                            let installed = manager.versions.contains(where: { $0.version == release.version })
                             NodeReleaseRow(
                                 release: release,
-                                installedVersion: snapshot.nvm.versions.first(where: { $0.version == release.version })?.version,
-                                canInstall: ready && !installed
+                                installedVersion: manager.versions.first(where: { $0.version == release.version })?.version,
+                                canInstall: ready && !installed,
+                                managerName: manager.displayName
                             ) {
                                 state.requestInstallNode(version: release.version)
                             }
@@ -541,6 +546,7 @@ struct NodePackageTab: View {
 private struct InstalledNodeRow: View {
     @EnvironmentObject private var state: AppState
     let version: NodeVersion
+    let managerName: String
 
     private var uninstallBlocked: Bool {
         version.isActive || version.isDefault
@@ -583,7 +589,7 @@ private struct InstalledNodeRow: View {
                 ActionButton(title: "设为默认", symbol: "checkmark", kind: .secondary, size: .small) {
                     state.requestSetDefaultNode(version: version.version)
                 }
-                .help("把 \(version.version) 设为 nvm 默认版本")
+                .help("把 \(version.version) 设为 \(managerName) 默认版本")
             }
             ActionButton(
                 title: "卸载",
@@ -605,6 +611,7 @@ private struct NodeReleaseRow: View {
     let release: NodeRelease
     let installedVersion: String?
     let canInstall: Bool
+    let managerName: String
     let onInstall: () -> Void
 
     var body: some View {
@@ -650,7 +657,7 @@ private struct NodeReleaseRow: View {
                     isDisabled: !canInstall,
                     action: onInstall
                 )
-                .help(canInstall ? "安装 Node \(release.version)" : "请先安装并加载 nvm")
+                .help(canInstall ? "安装 Node \(release.version)" : "请先安装并配置 \(managerName)")
                 .frame(width: 84, alignment: .trailing)
             }
         }
@@ -671,7 +678,7 @@ struct NpmTargetContext {
 
     init(snapshot: ScanSnapshot, selectedNodeVersion: String?) {
         self.selectedNodeVersion = selectedNodeVersion
-        let versions = snapshot.nvm.versions
+        let versions = snapshot.nodeManager.versions
         let selectedNode = selectedNodeVersion.flatMap { value in
             versions.first(where: { $0.version == value })
         }
@@ -730,7 +737,7 @@ struct NpmPackageTab: View {
     }
 
     private func targetCard(_ snapshot: ScanSnapshot, context: NpmTargetContext) -> some View {
-        let versions = snapshot.nvm.versions
+        let versions = snapshot.nodeManager.versions
         return Card(padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 12) {
@@ -805,19 +812,20 @@ struct NpmPackageTab: View {
     }
 
     private func targetDetail(_ snapshot: ScanSnapshot, context: NpmTargetContext) -> String {
+        let manager = snapshot.nodeManager
         if let node = context.effectiveNode {
             return "全局包目录：\(ShellPathParser.abbreviateHome(node.path))/lib/node_modules · 只影响此 Node 版本"
         }
-        if !snapshot.nvm.versions.isEmpty {
-            return "当前 PATH 没有激活 nvm 版本，请在上方选择目标版本；也可以使用当前 PATH 中的 npm 安装，但无法在下方枚举其全局包。"
+        if !manager.versions.isEmpty {
+            return "当前 PATH 没有激活 \(manager.displayName) 版本，请在上方选择目标版本；也可以使用当前 PATH 中的 npm 安装，但无法在下方枚举其全局包。"
         }
         if let primary = snapshot.tool(id: "npm")?.primaryInstallation {
-            return "未检测到 nvm；使用 \(ShellPathParser.abbreviateHome(primary.path))。未受 nvm 管理的全局包不会显示在下方。"
+            return "未检测到由 nvm 或 fnm 管理的 Node 版本；使用 \(ShellPathParser.abbreviateHome(primary.path))。未受版本管理器管理的全局包不会显示在下方。"
         }
         if ExecutableLocator.find("npm", inPath: snapshot.pathRaw) != nil {
-            return "未检测到 nvm；将使用当前 PATH 中的 npm。未受 nvm 管理的全局包不会显示在下方。"
+            return "未检测到由 nvm 或 fnm 管理的 Node 版本；将使用当前 PATH 中的 npm。未受版本管理器管理的全局包不会显示在下方。"
         }
-        return "未找到可用的 npm。请先安装 Node（例如通过上面的 nvm 安装一个版本），然后重新扫描。"
+        return "未找到可用的 npm。请先安装 Node（例如通过上面的 Node 版本标签页安装一个版本），然后重新扫描。"
     }
 
     private func installedSection(_ snapshot: ScanSnapshot, context: NpmTargetContext) -> some View {
@@ -828,15 +836,17 @@ struct NpmPackageTab: View {
                 caption: sectionCaption(context)
             )
             if context.effectiveNode == nil {
+                let manager = snapshot.nodeManager
+                let hasVersions = !manager.versions.isEmpty
                 Card(padding: 6) {
                     EmptyStateView(
                         symbol: "shippingbox",
-                        title: context.selectedNodeVersion == nil && !snapshot.nvm.versions.isEmpty
-                            ? "当前 PATH 没有激活 nvm 版本"
+                        title: context.selectedNodeVersion == nil && hasVersions
+                            ? "当前 PATH 没有激活 \(manager.displayName) 版本"
                             : "无法列出全局包",
-                        message: context.selectedNodeVersion == nil && !snapshot.nvm.versions.isEmpty
+                        message: context.selectedNodeVersion == nil && hasVersions
                             ? "请选择一个目标 Node 版本查看其全局包；也可以直接使用下方的搜索或推荐安装。"
-                            : "当前 npm 不受 nvm 管理或尚未安装。仍可使用下方搜索与推荐安装，但这里无法枚举其全局包。",
+                            : "当前 npm 不受 nvm 或 fnm 管理或尚未安装。仍可使用下方搜索与推荐安装，但这里无法枚举其全局包。",
                         compact: true
                     )
                 }

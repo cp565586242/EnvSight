@@ -37,11 +37,12 @@ if wantsJSON {
         let projectNames = nginx.projects.map(\.displayName).joined(separator: "、")
         lines.append("Nginx 项目：\(nginx.projects.count) 个" + (projectNames.isEmpty ? "" : " · \(projectNames)") + " · \(configPath)")
     }
-    if snapshot.nvm.isInstalled {
-        let versions = snapshot.nvm.versions.map { "\($0.version)\($0.isActive ? "（当前）" : "")\($0.isDefault ? "（默认）" : "")" }.joined(separator: "、")
-        lines.append("nvm：\(snapshot.nvm.versions.count) 个 Node 版本 · \(versions) · 默认 \(snapshot.nvm.defaultVersion ?? "未设置")")
+    let nodeManager = snapshot.nodeManager
+    if nodeManager.isInstalled {
+        let versions = nodeManager.versions.map { "\($0.version)\($0.isActive ? "（当前）" : "")\($0.isDefault ? "（默认）" : "")" }.joined(separator: "、")
+        lines.append("\(nodeManager.displayName)：\(nodeManager.versions.count) 个 Node 版本 · \(versions) · 默认 \(nodeManager.defaultVersion ?? "未设置")")
     } else {
-        lines.append("nvm：未检测到")
+        lines.append("Node 版本管理器（nvm / fnm）：未检测到")
     }
     lines.append("npm registry：\(snapshot.registry.currentName) \(snapshot.registry.currentURL)（nrm \(snapshot.registry.nrmInstalled ? "已安装" : "未安装")）")
     lines.append("环境体检：\(snapshot.warningCount) 条留意 / \(snapshot.infoCount) 条提示")

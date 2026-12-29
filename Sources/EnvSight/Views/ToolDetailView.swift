@@ -21,7 +21,7 @@ struct ToolDetailView: View {
                     NginxProjectsSection()
                 }
 
-                if tool.id == "node" || tool.id == "nvm" {
+                if tool.id == "node" || tool.id == "nvm" || tool.id == "fnm" {
                     versionsBanner
                 }
 
@@ -195,13 +195,18 @@ struct ToolDetailView: View {
     }
 
     private var nodeBannerText: String {
-        guard let nvm = state.snapshot?.nvm, !nvm.versions.isEmpty else {
-            return "尚未发现通过 nvm 安装的 Node 版本。"
+        guard let manager = state.snapshot?.nodeManager, !manager.versions.isEmpty else {
+            return "尚未发现通过 nvm 或 fnm 安装的 Node 版本。"
         }
-        var text = "nvm 中有 \(nvm.versions.count) 个 Node 版本"
-        if let active = nvm.activeVersion { text += "，当前 PATH 使用 \(active)" }
-        if let def = nvm.defaultVersion { text += "，默认版本为 \(def)" }
-        return text + "。切换默认版本只会影响之后新开的终端。"
+        var text = "\(manager.displayName) 中有 \(manager.versions.count) 个 Node 版本"
+        if let active = manager.activeVersion { text += "，当前 PATH 使用 \(active)" }
+        if let def = manager.defaultVersion { text += "，默认版本为 \(def)" }
+        switch manager.kind {
+        case .nvm:
+            return text + "。切换默认版本只会影响之后新开的终端。"
+        case .fnm:
+            return text + "。新开的终端会使用新默认版本；仍停留在 default 别名的已打开 fnm 终端可能立即跟随，已用 fnm use 固定版本的终端不受影响。"
+        }
     }
 
     // MARK: - 安装实例
@@ -368,7 +373,7 @@ struct ToolDetailView: View {
                     }
                     KeyValueRow(label: "发现方式") {
                         Text(tool.isCataloged
-                             ? "内置工具目录 + PATH / Homebrew / nvm / npm 全局包扫描"
+                             ? "内置工具目录 + PATH / Homebrew / nvm / fnm / npm 全局包扫描"
                              : "扫描非系统 PATH 目录与 Homebrew / npm 全局目录后动态发现")
                             .font(ESFont.body(11.5))
                             .foregroundStyle(ESColor.textSecondary)
@@ -394,7 +399,11 @@ private struct InstallationRow: View {
 
     private var nodeInfo: NodeVersion? {
         guard tool.id == "node", let version = installation.version else { return nil }
-        return state.snapshot?.nvm.versions.first(where: { $0.version == version })
+        return state.snapshot?.nodeManager.versions.first(where: { $0.version == version })
+    }
+
+    private var nodeManagerName: String {
+        state.snapshot?.nodeManager.displayName ?? "nvm"
     }
 
     var body: some View {
@@ -410,7 +419,7 @@ private struct InstallationRow: View {
                     }
                     if let nodeInfo {
                         if nodeInfo.isDefault {
-                            Badge(text: "nvm 默认", foreground: ESColor.blue, background: ESColor.blueSoft)
+                            Badge(text: "\(nodeManagerName) 默认", foreground: ESColor.blue, background: ESColor.blueSoft)
                         }
                         if nodeInfo.isActive {
                             Badge(text: "当前版本", foreground: ESColor.accent, background: ESColor.accentSoft)

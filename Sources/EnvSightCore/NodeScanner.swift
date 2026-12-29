@@ -12,6 +12,10 @@ public enum NodeScanner {
         home.appendingPathComponent(".nvm")
     }
 
+    public static func defaultFnmDir(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent(".local/share/fnm")
+    }
+
     public static func scan(nvmDir: URL = defaultNvmDir(), pathEntries: [String]) -> NVMInfo {
         let fm = FileManager.default
         let versionsDir = nvmDir.appendingPathComponent("versions/node")
@@ -86,6 +90,112 @@ public enum NodeScanner {
                 return VersionComparator.normalizeNodeVersion(version)
             }
             // 只认第一个遇到的 node，若它不属于 nvm 则没有激活的 nvm 版本
+            return nil
+        }
+        return nil
+    }
+
+    /// 扫描 fnm 根目录：版本位于 node-versions/vX.Y.Z/installation，默认版本是 aliases/default 符号链接。
+    public static func scanFNM(
+        fnmDir: URL = defaultFnmDir(),
+        fnmExecutablePath: String? = nil,
+        pathEntries: [String]
+    ) -> FNMInfo {
+        let fm = FileManager.default
+        let versionsDir = fnmDir.appendingPathComponent("node-versions")
+        var isDir: ObjCBool = false
+        let hasVersionsDir = fm.fileExists(atPath: versionsDir.path, isDirectory: &isDir) && isDir.boolValue
+        let isInstalled = fnmExecutablePath != nil || hasVersionsDir
+
+        let aliasFile = fnmDir.appendingPathComponent("aliases/default")
+        let aliasPath = aliasFile.path
+        var defaultRaw: String?
+        var defaultVersion: String?
+        var aliasError: String?
+
+        if isInstalled {
+            if let destination = try? fm.destinationOfSymbolicLink(atPath: aliasPath) {
+                let resolvedTarget: String
+                if destination.hasPrefix("/") {
+                    resolvedTarget = destination
+                } else {
+                    resolvedTarget = aliasFile.deletingLastPathComponent()
+                        .appendingPathComponent(destination).path
+                }
+                let standardized = URL(fileURLWithPath: resolvedTarget).standardizedFileURL.path
+                if let version = SystemPathClassifier.nodeVersion(fromFNMExecutablePath: standardized) {
+                    defaultRaw = version
+                    defaultVersion = version
+                } else {
+                    // 可能指向另一个别名，继续解析完整符号链接链
+                    let real = URL(fileURLWithPath: aliasPath).resolvingSymlinksInPath().path
+                    if let version = SystemPathClassifier.nodeVersion(fromFNMExecutablePath: real) {
+                        defaultRaw = version
+                        defaultVersion = version
+                    } else {
+                        defaultRaw = destination
+                        aliasError = "aliases/default 指向 “\(destination)”，无法解析为已安装版本"
+                    }
+                }
+            } else if fm.fileExists(atPath: aliasPath),
+                      let content = try? String(contentsOf: aliasFile, encoding: .utf8) {
+                let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    defaultRaw = trimmed
+                    if let normalized = VersionComparator.normalizeNodeVersion(trimmed) {
+                        defaultVersion = normalized
+                    } else {
+                        aliasError = "aliases/default 的内容 “\(trimmed)” 无法解析为已安装版本"
+                    }
+                }
+            }
+        }
+
+        let activeVersion = activeFNMNodeVersion(pathEntries: pathEntries)
+
+        var versions: [NodeVersion] = []
+        if let names = try? fm.contentsOfDirectory(atPath: versionsDir.path) {
+            let versionNames = names.filter { $0.hasPrefix("v") && VersionComparator.isVersionString($0) }
+            for name in VersionComparator.sortDescending(versionNames) {
+                let installationDir = versionsDir.appendingPathComponent(name).appendingPathComponent("installation")
+                var isInstallDir: ObjCBool = false
+                guard fm.fileExists(atPath: installationDir.path, isDirectory: &isInstallDir),
+                      isInstallDir.boolValue else { continue }
+                let normalized = VersionComparator.normalizeNodeVersion(name) ?? name
+                let packages = readGlobalPackages(versionDir: installationDir)
+                versions.append(NodeVersion(
+                    version: normalized,
+                    path: installationDir.path,
+                    binPath: installationDir.appendingPathComponent("bin").path,
+                    isDefault: defaultVersion == normalized,
+                    isActive: activeVersion == normalized,
+                    globalPackages: packages
+                ))
+            }
+        }
+
+        return FNMInfo(
+            isInstalled: isInstalled,
+            fnmDir: fnmDir.path,
+            fnmExecutablePath: fnmExecutablePath,
+            defaultAliasRaw: defaultRaw,
+            defaultVersion: defaultVersion,
+            defaultAliasPath: isInstalled ? aliasPath : nil,
+            aliasError: aliasError,
+            versions: versions
+        )
+    }
+
+    public static func activeFNMNodeVersion(pathEntries: [String]) -> String? {
+        let fm = FileManager.default
+        for directory in pathEntries {
+            let candidate = URL(fileURLWithPath: directory).appendingPathComponent("node").path
+            guard fm.isExecutableFile(atPath: candidate) else { continue }
+            let real = URL(fileURLWithPath: candidate).resolvingSymlinksInPath().path
+            if let version = SystemPathClassifier.nodeVersion(fromFNMExecutablePath: real) {
+                return VersionComparator.normalizeNodeVersion(version)
+            }
+            // 只认第一个遇到的 node，若它不属于 fnm 则没有激活的 fnm 版本
             return nil
         }
         return nil

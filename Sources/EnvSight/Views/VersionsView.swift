@@ -22,7 +22,7 @@ struct VersionsView: View {
         }
         .background(ESColor.canvas)
         .onAppear { initializeExpansionIfNeeded() }
-        .onChange(of: state.snapshot?.nvm.versions.map(\.version) ?? []) { _ in
+        .onChange(of: state.snapshot?.nodeManager.versions.map(\.version) ?? []) { _ in
             initializeExpansionIfNeeded()
         }
     }
@@ -39,45 +39,45 @@ struct VersionsView: View {
     }
 
     private func initializeExpansionIfNeeded() {
-        guard !didInitializeExpansion, let nvm = state.snapshot?.nvm, !nvm.versions.isEmpty else { return }
+        guard !didInitializeExpansion, let manager = state.snapshot?.nodeManager, !manager.versions.isEmpty else { return }
         didInitializeExpansion = true
-        let preferred = nvm.versions.filter { $0.isActive || $0.isDefault }.map(\.version)
-        let initial = preferred.isEmpty ? Array(nvm.versions.prefix(1)).map(\.version) : preferred
+        let preferred = manager.versions.filter { $0.isActive || $0.isDefault }.map(\.version)
+        let initial = preferred.isEmpty ? Array(manager.versions.prefix(1)).map(\.version) : preferred
         expandedVersions = Set(initial)
     }
 
     // MARK: - Node 版本
 
     private func nodeSection(_ snapshot: ScanSnapshot) -> some View {
-        let nvm = snapshot.nvm
+        let manager = snapshot.nodeManager
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(
                 title: "Node 版本",
-                count: nvm.versions.count,
-                caption: nvm.isInstalled ? "来自 \(ShellPathParser.abbreviateHome(nvm.nvmDir))" : nil
+                count: manager.versions.count,
+                caption: manager.isInstalled ? "来自 \(manager.displayName) · \(ShellPathParser.abbreviateHome(manager.rootDir))" : nil
             )
-            if !nvm.isInstalled || nvm.versions.isEmpty {
+            if !manager.isInstalled || manager.versions.isEmpty {
                 Card(padding: 8) {
                     VStack(spacing: 4) {
                         EmptyStateView(
                             symbol: "cube",
-                            title: "未检测到 nvm 或 Node 版本",
-                            message: "nvm 以 shell 函数形式加载，不在普通可执行文件中，所以常规 which 检查看不到它。安装 nvm 并加载 nvm.sh 后，可在这里管理多个 Node 版本。",
+                            title: "未检测到 nvm、fnm 或 Node 版本",
+                            message: "EnvSight 支持 nvm 与 fnm。安装任意一个并完成 shell 初始化后，可在这里管理多个 Node 版本。",
                             actionTitle: "复制安装命令",
                             actionSymbol: "doc.on.doc",
                             action: {
-                                state.copyText("brew install nvm", successTitle: "已复制 nvm 安装命令")
+                                state.copyText("brew install fnm", successTitle: "已复制 fnm 安装命令")
                             }
                         )
-                        Text("安装后需要在 ~/.zshrc 中加载 nvm.sh，然后重新扫描。")
+                        Text("fnm 需在 ~/.zshrc 中执行 eval \"$(fnm env --use-on-cd)\"；nvm 需加载 nvm.sh。完成后重新扫描。")
                             .font(ESFont.caption(11, weight: .regular))
                             .foregroundStyle(ESColor.textTertiary)
                             .padding(.bottom, 14)
                     }
                 }
             } else {
-                nvmOverviewCard(nvm)
-                ForEach(nvm.versions) { version in
+                managerOverviewCard(manager)
+                ForEach(manager.versions) { version in
                     NodeVersionCard(
                         version: version,
                         isExpanded: Binding(
@@ -97,7 +97,7 @@ struct VersionsView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ESColor.textTertiary)
                         .padding(.top, 1)
-                    Text("默认版本写入 ~/.nvm/alias/default，只影响之后新开的终端；当前已打开的终端不会被修改。原值会备份为 ~/.nvm/alias/default.envsight.bak。")
+                    Text(defaultFooterText(manager))
                         .font(ESFont.caption(10.5, weight: .regular))
                         .foregroundStyle(ESColor.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -108,48 +108,61 @@ struct VersionsView: View {
         }
     }
 
-    private func nvmOverviewCard(_ nvm: NVMInfo) -> some View {
-        Card(padding: 16) {
+    private func defaultFooterText(_ manager: NodeManagerInfo) -> String {
+        let aliasDisplay = ShellPathParser.abbreviateHome(manager.defaultAliasResolvedPath)
+        let backupDisplay = ShellPathParser.abbreviateHome(manager.defaultBackupPath)
+        switch manager.kind {
+        case .nvm:
+            return "默认版本写入 \(aliasDisplay)，只影响之后新开的终端；当前已打开的终端不会被修改。原值会备份为 \(backupDisplay)。"
+        case .fnm:
+            return "默认版本通过更新 \(aliasDisplay) 符号链接设置：之后新开的终端会使用新默认版本，仍停留在 default 别名的已打开 fnm 终端可能立即跟随，已通过 fnm use 固定版本的终端不受影响。原链接会先备份为 \(backupDisplay)。"
+        }
+    }
+
+    private func managerOverviewCard(_ manager: NodeManagerInfo) -> some View {
+        let managerName = manager.displayName
+        let dirDisplay = ShellPathParser.abbreviateHome(manager.rootDir)
+        return Card(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 16) {
                     overviewStat(
                         label: "当前 PATH",
-                        value: nvm.activeVersion ?? "未激活",
-                        detail: nvm.activeVersion == nil ? "当前 PATH 中的 node 不是 nvm 版本" : "当前终端实际生效"
+                        value: manager.activeVersion ?? "未激活",
+                        detail: manager.activeVersion == nil ? "当前 PATH 中的 node 不是 \(managerName) 版本" : "当前终端实际生效"
                     )
                     overviewDivider
                     overviewStat(
-                        label: "nvm 默认",
-                        value: nvm.defaultVersion ?? "未设置",
-                        detail: defaultDetail(nvm)
+                        label: "\(managerName) 默认",
+                        value: manager.defaultVersion ?? "未设置",
+                        detail: defaultDetail(manager)
                     )
                     overviewDivider
                     overviewStat(
                         label: "已安装版本",
-                        value: "\(nvm.versions.count)",
-                        detail: nvm.versions.count > 1 ? "可在下方切换默认" : "仅一个版本"
+                        value: "\(manager.versions.count)",
+                        detail: manager.versions.count > 1 ? "可在下方切换默认" : "仅一个版本"
                     )
                     Spacer(minLength: 6)
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("nvm 目录")
+                        Text("\(managerName) 目录")
                             .font(ESFont.caption(10.5))
                             .foregroundStyle(ESColor.textTertiary)
                         HStack(spacing: 4) {
-                            Text(ShellPathParser.abbreviateHome(nvm.nvmDir))
+                            Text(dirDisplay)
                                 .font(ESFont.mono(10.5))
                                 .foregroundStyle(ESColor.textSecondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            IconButton(symbol: "folder", help: "在 Finder 中显示 nvm 目录", size: 24) {
-                                state.revealInFinder(path: nvm.nvmDir)
+                            IconButton(symbol: "folder", help: "在 Finder 中显示 \(managerName) 目录", size: 24) {
+                                state.revealInFinder(path: manager.rootDir)
                             }
-                            IconButton(symbol: "doc.on.doc", help: "复制 nvm 目录路径", size: 24) {
-                                state.copyText(nvm.nvmDir, successTitle: "已复制 nvm 目录路径")
+                            IconButton(symbol: "doc.on.doc", help: "复制 \(managerName) 目录路径", size: 24) {
+                                state.copyText(manager.rootDir, successTitle: "已复制 \(managerName) 目录路径")
                             }
                         }
                     }
                 }
-                if let aliasError = nvm.aliasError {
+                if let aliasError = manager.aliasError {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -183,12 +196,13 @@ struct VersionsView: View {
         }
     }
 
-    private func defaultDetail(_ nvm: NVMInfo) -> String {
-        guard let raw = nvm.defaultAliasRaw else { return "新终端不会自动选中版本" }
-        if let resolved = nvm.defaultVersion {
-            return raw == resolved ? "新终端默认生效版本" : "alias/default = \(raw)"
+    private func defaultDetail(_ manager: NodeManagerInfo) -> String {
+        guard let raw = manager.defaultAliasRaw else { return "新终端不会自动选中版本" }
+        let aliasName = manager.kind == .nvm ? "alias/default" : "aliases/default"
+        if let resolved = manager.defaultVersion {
+            return raw == resolved ? "新终端默认生效版本" : "\(aliasName) = \(raw)"
         }
-        return "alias/default = \(raw)（未解析）"
+        return "\(aliasName) = \(raw)（未解析）"
     }
 
     // MARK: - npm registry

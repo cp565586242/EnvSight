@@ -133,6 +133,7 @@ enum ESColor {
         switch source {
         case .homebrew: return amber
         case .nvm: return accent
+        case .fnm: return accent
         case .nodeBundled: return accent
         case .npmGlobal: return blue
         case .pnpmGlobal: return amber

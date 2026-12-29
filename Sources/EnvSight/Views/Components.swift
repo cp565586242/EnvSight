@@ -447,7 +447,7 @@ struct LoadingView: View {
     private let steps = [
         "读取登录 shell 的 PATH",
         "检查 Homebrew 软件与后台服务",
-        "梳理 nvm、Node 版本与全局包",
+        "梳理 nvm / fnm、Node 版本与全局包",
         "发现 PATH 中的隐藏命令"
     ]
 

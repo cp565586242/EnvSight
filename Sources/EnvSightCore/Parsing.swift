@@ -72,13 +72,23 @@ public enum VersionComparator {
 public enum ShellPathParser {
     public static let beginMarker = "__ENVSIGHT_PATH_BEGIN__"
     public static let endMarker = "__ENVSIGHT_PATH_END__"
+    public static let fnmDirBeginMarker = "__ENVSIGHT_FNMDIR_BEGIN__"
+    public static let fnmDirEndMarker = "__ENVSIGHT_FNMDIR_END__"
 
     public static func extractPath(from output: String) -> String? {
-        guard let start = output.range(of: beginMarker),
-              let end = output.range(of: endMarker, range: start.upperBound..<output.endIndex) else {
+        extract(from: output, begin: beginMarker, end: endMarker)
+    }
+
+    public static func extractFnmDir(from output: String) -> String? {
+        extract(from: output, begin: fnmDirBeginMarker, end: fnmDirEndMarker)
+    }
+
+    private static func extract(from output: String, begin: String, end: String) -> String? {
+        guard let start = output.range(of: begin),
+              let endRange = output.range(of: end, range: start.upperBound..<output.endIndex) else {
             return nil
         }
-        let value = String(output[start.upperBound..<end.lowerBound])
+        let value = String(output[start.upperBound..<endRange.lowerBound])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
@@ -147,7 +157,13 @@ public enum SystemPathClassifier {
         if let version = nodeVersion(fromNVMExecutablePath: p) {
             return "nvm · Node \(version)"
         }
+        if let version = nodeVersion(fromFNMExecutablePath: p) {
+            return "fnm · Node \(version)"
+        }
         if p.contains("/.nvm") { return "nvm" }
+        if p.contains("/fnm_multishells/") || p.contains("/.local/share/fnm") || p.contains("/.fnm/") {
+            return "fnm"
+        }
         if p.contains("/Library/pnpm") || p.hasSuffix("/pnpm") { return "pnpm 全局" }
         if p.contains("/.local/") { return "本地工具" }
         if p.contains("/.cargo/") { return "Cargo" }
@@ -167,6 +183,16 @@ public enum SystemPathClassifier {
         let version = rest.split(separator: "/").first.map(String.init)
         guard let version, version.hasPrefix("v") else { return nil }
         return version
+    }
+
+    /// 从 fnm 的 node-versions/vX.Y.Z/installation/... 路径（含 PATH 目录与可执行文件）提取版本号。
+    public static func nodeVersion(fromFNMExecutablePath path: String) -> String? {
+        guard let marker = path.range(of: "/node-versions/") else { return nil }
+        let rest = path[marker.upperBound...]
+        let parts = rest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard parts.count >= 2, parts[0].hasPrefix("v"), parts[1] == "installation",
+              VersionComparator.isVersionString(parts[0]) else { return nil }
+        return VersionComparator.normalizeNodeVersion(parts[0])
     }
 }
 

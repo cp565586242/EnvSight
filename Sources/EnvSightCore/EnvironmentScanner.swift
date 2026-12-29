@@ -15,10 +15,14 @@ public enum EnvironmentScanner {
         progress?("检查 Homebrew 软件与后台服务")
         let brewScan = HomebrewScanner.scan(path: shell.raw)
 
-        // 3. nvm / Node 版本与全局包
-        progress?("梳理 nvm、Node 版本与全局包")
+        // 3. nvm / fnm / Node 版本与全局包
+        progress?("梳理 nvm / fnm、Node 版本与全局包")
         let nvmDir = resolvedNvmDir()
         let nvm = NodeScanner.scan(nvmDir: nvmDir, pathEntries: pathDirectories)
+        let fnmDir = resolvedFnmDir(shellFnmDir: shell.fnmDir)
+        let fnmExecutable = resolvedFNMExecutable(pathRaw: shell.raw, fnmDir: fnmDir)
+        let fnm = NodeScanner.scanFNM(fnmDir: fnmDir, fnmExecutablePath: fnmExecutable, pathEntries: pathDirectories)
+        let nodeManager = NodeManagerInfo.resolve(nvm: nvm, fnm: fnm)
 
         // 4. npm registry
         progress?("读取 npm registry 配置")
@@ -31,8 +35,7 @@ public enum EnvironmentScanner {
             pathEntries: pathEntries,
             nonSystemEntries: nonSystemEntries,
             brewScan: brewScan,
-            nvm: nvm,
-            nvmDir: nvmDir,
+            nodeManager: nodeManager,
             home: FileManager.default.homeDirectoryForCurrentUser.path
         )
         var tools = built.tools
@@ -68,7 +71,7 @@ public enum EnvironmentScanner {
             shell: shell,
             brewWarnings: brewScan.warnings,
             services: services,
-            nvm: nvm,
+            nodeManager: nodeManager,
             registry: registry,
             missingTools: missingTools
         )
@@ -96,6 +99,7 @@ public enum EnvironmentScanner {
             tools: tools,
             services: services,
             nvm: nvm,
+            fnm: fnm,
             registry: registry,
             health: findings,
             missingTools: missingTools,
@@ -122,6 +126,54 @@ public enum EnvironmentScanner {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nvm")
     }
 
+    /// 优先使用登录 shell 中的 FNM_DIR（可覆盖只在 .zshrc 里 export 的情况），
+    /// 其次使用应用进程环境，最后探测常见 fnm 数据目录。
+    public static func resolvedFnmDir(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        shellFnmDir: String? = nil
+    ) -> URL {
+        if let shellValue = shellFnmDir?.trimmingCharacters(in: .whitespacesAndNewlines), !shellValue.isEmpty {
+            return URL(fileURLWithPath: (shellValue as NSString).expandingTildeInPath)
+        }
+        let env = ProcessInfo.processInfo.environment
+        if let value = env["FNM_DIR"], !value.trimmingCharacters(in: .whitespaces).isEmpty {
+            return URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
+        }
+        let candidates = [
+            home.appendingPathComponent(".local/share/fnm"),
+            home.appendingPathComponent(".fnm"),
+            home.appendingPathComponent("Library/Application Support/fnm")
+        ]
+        let fm = FileManager.default
+        for candidate in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: candidate.appendingPathComponent("node-versions").path, isDirectory: &isDir),
+               isDir.boolValue {
+                return candidate
+            }
+            if fm.fileExists(atPath: candidate.appendingPathComponent("aliases").path, isDirectory: &isDir),
+               isDir.boolValue {
+                return candidate
+            }
+        }
+        return candidates[0]
+    }
+
+    static func resolvedFNMExecutable(pathRaw: String, fnmDir: URL) -> String? {
+        if let found = ExecutableLocator.find("fnm", inPath: pathRaw) {
+            return found
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            fnmDir.appendingPathComponent("fnm").path,
+            "/opt/homebrew/bin/fnm",
+            "/usr/local/bin/fnm",
+            home + "/.local/bin/fnm",
+            home + "/.cargo/bin/fnm"
+        ]
+        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+
     static func resolvedNpmrcURL() -> URL {
         let env = ProcessInfo.processInfo.environment
         if let value = env["NPM_CONFIG_USERCONFIG"], !value.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -134,13 +186,21 @@ public enum EnvironmentScanner {
         public let raw: String
         public let fromLogin: Bool
         public let shellName: String
+        public let fnmDir: String?
+
+        public init(raw: String, fromLogin: Bool, shellName: String, fnmDir: String? = nil) {
+            self.raw = raw
+            self.fromLogin = fromLogin
+            self.shellName = shellName
+            self.fnmDir = fnmDir
+        }
     }
 
     public static func readLoginPath() -> ShellPathReadResult {
         let env = ProcessInfo.processInfo.environment
         let envShell = env["SHELL"] ?? "/bin/zsh"
         let shellName = URL(fileURLWithPath: envShell).lastPathComponent
-        let code = "printf \"\(ShellPathParser.beginMarker)%s\(ShellPathParser.endMarker)\" \"$PATH\""
+        let code = "printf \"\(ShellPathParser.beginMarker)%s\(ShellPathParser.endMarker)\\n\(ShellPathParser.fnmDirBeginMarker)%s\(ShellPathParser.fnmDirEndMarker)\" \"$PATH\" \"${FNM_DIR-}\""
         let fm = FileManager.default
 
         var attempts: [(path: String, label: String)] = []
@@ -164,7 +224,9 @@ public enum EnvironmentScanner {
             )
             if let extracted = ShellPathParser.extractPath(from: result.stdoutText)
                 ?? ShellPathParser.extractPath(from: result.stderrText), !extracted.isEmpty {
-                return ShellPathReadResult(raw: extracted, fromLogin: true, shellName: attempt.label)
+                let fnmDir = ShellPathParser.extractFnmDir(from: result.stdoutText)
+                    ?? ShellPathParser.extractFnmDir(from: result.stderrText)
+                return ShellPathReadResult(raw: extracted, fromLogin: true, shellName: attempt.label, fnmDir: fnmDir)
             }
         }
 
@@ -246,8 +308,7 @@ public enum EnvironmentScanner {
         pathEntries: [PathEntryInfo],
         nonSystemEntries: [PathEntryInfo],
         brewScan: BrewScanResult,
-        nvm: NVMInfo,
-        nvmDir: URL,
+        nodeManager: NodeManagerInfo,
         home: String
     ) -> BuiltTools {
         let fm = FileManager.default
@@ -392,9 +453,10 @@ public enum EnvironmentScanner {
             }
         }
 
-        // D. nvm 自身、Node 版本与各版本全局 npm 包
-        if nvm.isInstalled {
-            if let scriptPath = nvm.nvmScriptPath, fm.fileExists(atPath: scriptPath) {
+        // D. Node 版本管理器自身、Node 版本与各版本全局 npm 包
+        if nodeManager.isInstalled {
+            if nodeManager.kind == .nvm,
+               let scriptPath = nodeManager.scriptPath, fm.fileExists(atPath: scriptPath) {
                 let brewRecord = brewScan.formula(named: "nvm")
                 let isBrewScript = resolveRealPath(scriptPath).contains("/Cellar/nvm/")
                 addInstallation(
@@ -407,18 +469,33 @@ public enum EnvironmentScanner {
                     logicalKey: "nvm:script"
                 )
             }
+            if nodeManager.kind == .fnm,
+               let fnmPath = nodeManager.executablePath, isExecutableFile(fnmPath) {
+                let brewRecord = brewScan.formula(named: "fnm")
+                let isBrewBinary = resolveRealPath(fnmPath).contains("/Cellar/fnm/")
+                addInstallation(
+                    toolID: "fnm",
+                    path: fnmPath,
+                    version: brewRecord?.primaryVersion,
+                    source: isBrewBinary ? .homebrew : .fnm,
+                    context: isBrewBinary ? "Homebrew · fnm" : "fnm 可执行文件",
+                    formula: isBrewBinary ? "fnm" : nil,
+                    logicalKey: "fnm:binary"
+                )
+            }
 
-            for nodeVersion in nvm.versions {
+            for nodeVersion in nodeManager.versions {
                 let nodeBinary = nodeVersion.binPath + "/node"
                 let nodeIdx = nonSystemEntries.first(where: { $0.path == nodeVersion.binPath })?.index
+                let nodeSource: InstallSource = nodeManager.kind == .fnm ? .fnm : .nvm
                 addInstallation(
                     toolID: "node",
                     path: nodeBinary,
                     version: nodeVersion.version,
-                    source: .nvm,
-                    context: "nvm · \(nodeVersion.version)",
+                    source: nodeSource,
+                    context: "\(nodeManager.displayName) · \(nodeVersion.version)",
                     pathIndex: nodeIdx,
-                    logicalKey: "nvmnode:\(nodeVersion.version)"
+                    logicalKey: "\(nodeManager.kind.rawValue)node:\(nodeVersion.version)"
                 )
 
                 for pkg in nodeVersion.globalPackages {
@@ -527,7 +604,7 @@ public enum EnvironmentScanner {
         }
         var packageGroups: [String: PackageGroup] = [:]
         var allNodeBinCommands = Set<String>()
-        for version in nvm.versions {
+        for version in nodeManager.versions {
             for pkg in version.globalPackages {
                 allNodeBinCommands.formUnion(pkg.binCommands)
                 guard pkg.toolID == nil else { continue }
@@ -824,6 +901,20 @@ public enum EnvironmentScanner {
             )
         }
 
+        if let nodeVersion = SystemPathClassifier.nodeVersion(fromFNMExecutablePath: real)
+            ?? SystemPathClassifier.nodeVersion(fromFNMExecutablePath: path) {
+            return PathClassification(
+                source: .fnm,
+                version: nodeVersion,
+                formula: nil,
+                packageName: nil,
+                context: "fnm · \(nodeVersion)",
+                logicalKey: "fnmnode:\(nodeVersion)",
+                outdated: false,
+                latestVersion: nil
+            )
+        }
+
         let combined = path + " | " + real
         if combined.contains("/Library/pnpm") || combined.contains("/.pnpm/") {
             return PathClassification(
@@ -894,7 +985,7 @@ public enum EnvironmentScanner {
         shell: ShellPathReadResult,
         brewWarnings: [String],
         services: [ServiceInfo],
-        nvm: NVMInfo,
+        nodeManager: NodeManagerInfo,
         registry: NPMRegistryState,
         missingTools: [MissingTool]
     ) -> [HealthFinding] {
@@ -969,31 +1060,35 @@ public enum EnvironmentScanner {
             ))
         }
 
-        // 6. nvm 默认版本
-        if nvm.isInstalled && !nvm.versions.isEmpty {
-            if let aliasError = nvm.aliasError, nvm.defaultAliasRaw != nil {
+        // 6. Node 版本管理器（nvm / fnm）默认版本
+        if nodeManager.isInstalled && !nodeManager.versions.isEmpty {
+            let managerName = nodeManager.displayName
+            let findingID = "\(nodeManager.kind.rawValue).default"
+            let aliasName = nodeManager.kind == .nvm ? "alias/default" : "aliases/default"
+            let locationNote = nodeManager.kind == .nvm ? "versions/node" : "node-versions"
+            if let aliasError = nodeManager.aliasError, nodeManager.defaultAliasRaw != nil {
                 findings.append(HealthFinding(
-                    id: "nvm.default",
+                    id: findingID,
                     severity: .warning,
-                    kind: .nvmDefault,
-                    title: "nvm 默认版本无法解析",
+                    kind: .nodeDefault,
+                    title: "\(managerName) 默认版本无法解析",
                     detail: "\(aliasError)。可在“版本与源”页把已安装版本重新设为默认。"
                 ))
-            } else if nvm.defaultAliasRaw == nil {
+            } else if nodeManager.defaultAliasRaw == nil {
                 findings.append(HealthFinding(
-                    id: "nvm.default",
+                    id: findingID,
                     severity: .warning,
-                    kind: .nvmDefault,
-                    title: "nvm 尚未设置默认版本",
+                    kind: .nodeDefault,
+                    title: "\(managerName) 尚未设置默认版本",
                     detail: "新开的终端不会自动选中 Node 版本。可在“版本与源”页把某个已安装版本设为默认。"
                 ))
-            } else if let resolved = nvm.defaultVersion, !nvm.versions.contains(where: { $0.version == resolved }) {
+            } else if let resolved = nodeManager.defaultVersion, !nodeManager.versions.contains(where: { $0.version == resolved }) {
                 findings.append(HealthFinding(
-                    id: "nvm.default",
+                    id: findingID,
                     severity: .warning,
-                    kind: .nvmDefault,
-                    title: "nvm 默认版本未安装",
-                    detail: "alias/default 指向 \(resolved)，但 versions/node 中没有这个版本。可在“版本与源”页重新选择默认版本。"
+                    kind: .nodeDefault,
+                    title: "\(managerName) 默认版本未安装",
+                    detail: "\(aliasName) 指向 \(resolved)，但 \(locationNote) 中没有这个版本。可在“版本与源”页重新选择默认版本。"
                 ))
             }
         }
@@ -1095,23 +1190,33 @@ public enum EnvironmentScanner {
     }
 
     static func nodePackageFromPath(_ realPath: String) -> (nodeVersion: String, packageName: String)? {
-        guard let range = realPath.range(of: "/versions/node/") else { return nil }
-        let rest = realPath[range.upperBound...]
-        let parts = rest.split(separator: "/", omittingEmptySubsequences: true)
-        guard parts.count >= 4, parts[0].hasPrefix("v"), parts[1] == "lib", parts[2] == "node_modules" else { return nil }
-        let nodeVersion = String(parts[0])
-        let firstPackage = String(parts[3])
-        if firstPackage.hasPrefix("@"), parts.count >= 5 {
-            return (nodeVersion, firstPackage + "/" + String(parts[4]))
+        guard let modulesRange = realPath.range(of: "/lib/node_modules/") else { return nil }
+        let prefix = String(realPath[..<modulesRange.lowerBound])
+        var nodeVersion: String?
+        if prefix.hasSuffix("/installation"), let range = prefix.range(of: "/node-versions/") {
+            let rest = prefix[range.upperBound...].split(separator: "/", omittingEmptySubsequences: true)
+            if rest.count == 2, rest[0].hasPrefix("v"), rest[1] == "installation" {
+                nodeVersion = String(rest[0])
+            }
+        } else if let range = prefix.range(of: "/versions/node/") {
+            let rest = prefix[range.upperBound...].split(separator: "/", omittingEmptySubsequences: true)
+            if rest.count == 1, rest[0].hasPrefix("v") {
+                nodeVersion = String(rest[0])
+            }
+        }
+        guard let nodeVersion else { return nil }
+        let packageParts = realPath[modulesRange.upperBound...].split(separator: "/", omittingEmptySubsequences: true)
+        guard let firstPackage = packageParts.first.map(String.init) else { return nil }
+        if firstPackage.hasPrefix("@"), packageParts.count >= 2 {
+            return (nodeVersion, firstPackage + "/" + String(packageParts[1]))
         }
         return (nodeVersion, firstPackage)
     }
 
     static func nvmPackageDirectory(fromRealPath realPath: String, packageName: String) -> String? {
-        guard let range = realPath.range(of: "/versions/node/") else { return nil }
-        let prefix = String(realPath[..<range.upperBound])
-        let nodePart = realPath[range.upperBound...].split(separator: "/").first.map(String.init) ?? ""
-        return prefix + nodePart + "/lib/node_modules/" + packageName
+        guard let range = realPath.range(of: "/lib/node_modules/") else { return nil }
+        let prefix = String(realPath[..<range.lowerBound])
+        return prefix + "/lib/node_modules/" + packageName
     }
 
     static func brewInstallationPath(

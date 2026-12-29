@@ -191,36 +191,37 @@ struct OverviewView: View {
     }
 
     private func nodeCard(_ snapshot: ScanSnapshot) -> some View {
-        Card(padding: 16) {
+        let manager = snapshot.nodeManager
+        return Card(padding: 16) {
             VStack(alignment: .leading, spacing: 11) {
                 statHeader(symbol: "cube", title: "Node 版本", category: .runtime, actionTitle: "版本") {
                     state.navigate(to: .versions)
                 }
-                if snapshot.nvm.isInstalled && !snapshot.nvm.versions.isEmpty {
+                if manager.isInstalled && !manager.versions.isEmpty {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(snapshot.nvm.activeVersion ?? "未激活")
+                        Text(manager.activeVersion ?? "未激活")
                             .font(ESFont.mono(24, weight: .semibold))
                             .foregroundStyle(ESColor.textPrimary)
-                        Text("当前 PATH 生效版本")
+                        Text("\(manager.displayName) · 当前 PATH 生效版本")
                             .font(ESFont.caption(10.5, weight: .regular))
                             .foregroundStyle(ESColor.textTertiary)
                     }
                     HStack(spacing: 6) {
                         Badge(
-                            text: "默认 \(snapshot.nvm.defaultVersion ?? "未设置")",
+                            text: "默认 \(manager.defaultVersion ?? "未设置")",
                             foreground: ESColor.textSecondary,
                             background: ESColor.surfaceMuted,
                             mono: true
                         )
-                        Badge(text: "共 \(snapshot.nvm.versions.count) 个版本", foreground: ESColor.textSecondary, background: ESColor.surfaceMuted)
+                        Badge(text: "共 \(manager.versions.count) 个版本", foreground: ESColor.textSecondary, background: ESColor.surfaceMuted)
                     }
                     Spacer(minLength: 0)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("未检测到 nvm")
+                        Text("未检测到 nvm 或 fnm")
                             .font(ESFont.medium(13))
                             .foregroundStyle(ESColor.textPrimary)
-                        Text("可以通过环境体检页复制安装命令，或在版本页查看说明。")
+                        Text("可以通过默认的 fnm 安装命令完成配置，或在版本页查看说明。")
                             .font(ESFont.body(11.5))
                             .foregroundStyle(ESColor.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -300,7 +301,7 @@ struct OverviewView: View {
                             Text("未发现需要处理的异常")
                                 .font(ESFont.medium(12.5))
                                 .foregroundStyle(ESColor.textPrimary)
-                            Text("PATH、服务、nvm 与 npm 源的基础检查均已通过。")
+                            Text("PATH、服务、nvm / fnm 与 npm 源的基础检查均已通过。")
                                 .font(ESFont.body(11.5))
                                 .foregroundStyle(ESColor.textSecondary)
                         }
@@ -376,7 +377,7 @@ struct OverviewView: View {
     }
 
     private func sourceNote(_ snapshot: ScanSnapshot) -> some View {
-        Text("扫描来源：\(snapshot.shellName) 登录 shell PATH · nvm · Homebrew\(snapshot.brewVersion.map { " \($0)" } ?? "") · npm 配置 · 只读检查")
+        Text("扫描来源：\(snapshot.shellName) 登录 shell PATH · nvm / fnm · Homebrew\(snapshot.brewVersion.map { " \($0)" } ?? "") · npm 配置 · 只读检查")
             .font(ESFont.caption(10.5, weight: .regular))
             .foregroundStyle(ESColor.textTertiary)
             .padding(.leading, 2)

@@ -123,7 +123,7 @@ public enum BrewRecommendedCatalog {
     /// 仅包含 Homebrew core 中存在、且已验证可用于 `brew info --json=v2 --formula` 的 formula。
     public static let all: [BrewRecommendedFormula] = [
         BrewRecommendedFormula(name: "nvm", category: "版本管理", summary: "Node.js 版本管理器（shell 函数形式），用于安装和切换多个 Node 版本。"),
-        BrewRecommendedFormula(name: "node", category: "运行时", summary: "Node.js JavaScript 运行时（Homebrew 单版本安装，多版本建议使用 nvm）。"),
+        BrewRecommendedFormula(name: "node", category: "运行时", summary: "Node.js JavaScript 运行时（Homebrew 单版本安装，多版本建议使用 nvm / fnm）。"),
         BrewRecommendedFormula(name: "jq", category: "开发工具", summary: "轻量级 JSON 命令行处理器，支持过滤、查询与格式化。"),
         BrewRecommendedFormula(name: "nginx", category: "Web 服务", summary: "高性能 HTTP 反向代理与静态网站服务器。"),
         BrewRecommendedFormula(name: "redis", category: "数据库", summary: "内存键值数据库，常用于缓存、会话与消息队列。"),
@@ -223,7 +223,7 @@ public enum PackageEcosystem: String, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .nvm: return "Node / nvm"
+        case .nvm: return "Node 版本（nvm / fnm）"
         case .npm: return "npm 全局包"
         case .brew: return "Homebrew 软件"
         }
@@ -247,6 +247,13 @@ public enum PackageAction: String, Codable, Sendable {
 public enum PackageCommandBuilder {
     /// nvm 通过位置参数接收版本号，不把版本拼进 shell 脚本。
     public static func nvmArguments(action: PackageAction, version: String) -> [String]? {
+        guard action == .install || action == .uninstall,
+              let normalized = PackageValidator.normalizeNodeVersion(version) else { return nil }
+        return [action == .install ? "install" : "uninstall", normalized]
+    }
+
+    /// fnm 的 install / uninstall 与 nvm 使用相同的子命令名，版本号同样走位置参数。
+    public static func fnmArguments(action: PackageAction, version: String) -> [String]? {
         guard action == .install || action == .uninstall,
               let normalized = PackageValidator.normalizeNodeVersion(version) else { return nil }
         return [action == .install ? "install" : "uninstall", normalized]
@@ -284,6 +291,8 @@ public struct PackageOperation: Codable, Hashable, Sendable {
     public var installedVersion: String?
     public var targetVersion: String?
     public var targetNodeVersion: String?
+    /// Node 版本操作使用的管理器；nil 时按快照当前生效的管理器执行。
+    public var nodeManager: NodeManagerKind?
 
     public init(
         action: PackageAction,
@@ -292,7 +301,8 @@ public struct PackageOperation: Codable, Hashable, Sendable {
         versionSelector: String? = nil,
         installedVersion: String? = nil,
         targetVersion: String? = nil,
-        targetNodeVersion: String? = nil
+        targetNodeVersion: String? = nil,
+        nodeManager: NodeManagerKind? = nil
     ) {
         self.action = action
         self.ecosystem = ecosystem
@@ -301,6 +311,7 @@ public struct PackageOperation: Codable, Hashable, Sendable {
         self.installedVersion = installedVersion
         self.targetVersion = targetVersion
         self.targetNodeVersion = targetNodeVersion
+        self.nodeManager = nodeManager
     }
 
     public var title: String {
@@ -330,7 +341,8 @@ public struct PackageOperation: Codable, Hashable, Sendable {
         switch ecosystem {
         case .nvm:
             let subcommand = action == .install ? "install" : "uninstall"
-            return "nvm \(subcommand) \(name)"
+            let managerName = nodeManager?.displayName ?? "nvm"
+            return "\(managerName) \(subcommand) \(name)"
         case .npm:
             if action == .uninstall { return "npm uninstall -g \(name)" }
             let selector = versionSelector ?? "latest"
@@ -359,6 +371,7 @@ public struct PackageOperation: Codable, Hashable, Sendable {
 public enum PackageActionError: LocalizedError {
     case snapshotUnavailable
     case nvmUnavailable
+    case fnmUnavailable
     case npmUnavailable
     case brewUnavailable
     case invalidOperation(String)
@@ -374,6 +387,8 @@ public enum PackageActionError: LocalizedError {
             return "尚未完成环境扫描，无法执行安装操作"
         case .nvmUnavailable:
             return "未找到可用的 nvm 或 nvm.sh，无法管理 Node 版本"
+        case .fnmUnavailable:
+            return "未找到可用的 fnm 或 fnm 可执行文件，无法管理 Node 版本"
         case .npmUnavailable:
             return "未找到可用的 npm 可执行文件，无法管理全局包"
         case .brewUnavailable:
@@ -474,6 +489,38 @@ public enum PackageCommandRunner {
         )
     }
 
+    /// 直接调用 fnm 可执行文件，版本号等全部通过参数数组传入，不经过 shell 拼接。
+    public static func runFNM(
+        fnmExecutable: String,
+        fnmDir: String,
+        arguments: [String],
+        timeout: TimeInterval = 900
+    ) -> PackageCommandResult {
+        guard FileManager.default.isExecutableFile(atPath: fnmExecutable) else {
+            return PackageCommandResult(success: false, status: -1, output: "找不到 fnm：\(fnmExecutable)", timedOut: false)
+        }
+        let existingPath = ProcessInfo.processInfo.environment["PATH"] ?? basePath
+        let path = basePath + ":" + existingPath
+        let environment: [String: String] = [
+            "FNM_DIR": fnmDir,
+            "PATH": path,
+            "NO_COLOR": "1",
+            "TERM": "dumb"
+        ]
+        let result = ProcessRunner.run(
+            executable: fnmExecutable,
+            arguments: arguments,
+            environment: environment,
+            timeout: timeout
+        )
+        return PackageCommandResult(
+            success: result.isSuccess,
+            status: result.status,
+            output: result.combinedOutput,
+            timedOut: result.timedOut
+        )
+    }
+
     public static func runNPM(
         npmExecutable: String,
         nodeBinPath: String? = nil,
@@ -556,7 +603,7 @@ public enum PackageActionExecutor {
 
         switch operation.ecosystem {
         case .nvm:
-            return try executeNVM(operation, snapshot: snapshot, timeout: timeout)
+            return try executeNode(operation, snapshot: snapshot, timeout: timeout)
         case .npm:
             return try executeNPM(operation, snapshot: snapshot, timeout: timeout)
         case .brew:
@@ -564,25 +611,61 @@ public enum PackageActionExecutor {
         }
     }
 
-    private static func executeNVM(_ operation: PackageOperation, snapshot: ScanSnapshot, timeout: TimeInterval) throws -> PackageCommandResult {
-        guard snapshot.nvm.isInstalled else { throw PackageActionError.nvmUnavailable }
+    private static func executeNode(_ operation: PackageOperation, snapshot: ScanSnapshot, timeout: TimeInterval) throws -> PackageCommandResult {
         if operation.action == .update {
             throw PackageActionError.invalidOperation("Node 版本不支持原地更新，请安装新版本后切换默认版本")
         }
-        guard let arguments = PackageCommandBuilder.nvmArguments(action: operation.action, version: operation.name),
-              let version = PackageValidator.normalizeNodeVersion(operation.name) else {
+        let managerKind = operation.nodeManager ?? snapshot.nodeManager.kind
+        let arguments: [String]?
+        switch managerKind {
+        case .nvm:
+            arguments = PackageCommandBuilder.nvmArguments(action: operation.action, version: operation.name)
+        case .fnm:
+            arguments = PackageCommandBuilder.fnmArguments(action: operation.action, version: operation.name)
+        }
+        guard let arguments, let version = PackageValidator.normalizeNodeVersion(operation.name) else {
             throw PackageActionError.invalidOperation("Node 版本号不合法：\(operation.name)")
         }
-        let script = nvmScriptPath(snapshot: snapshot)
-        guard script != nil else { throw PackageActionError.nvmUnavailable }
 
+        switch managerKind {
+        case .nvm:
+            guard snapshot.nvm.isInstalled else { throw PackageActionError.nvmUnavailable }
+            guard let script = nvmScriptPath(snapshot: snapshot) else { throw PackageActionError.nvmUnavailable }
+            try validateNodeOperation(operation, version: version, versions: snapshot.nvm.versions)
+            return PackageCommandRunner.runNVM(
+                nvmDir: snapshot.nvm.nvmDir,
+                nvmScriptPath: script,
+                arguments: arguments,
+                timeout: timeout
+            )
+
+        case .fnm:
+            guard let fnm = snapshot.fnm, fnm.isInstalled, let executable = fnm.fnmExecutablePath,
+                  FileManager.default.isExecutableFile(atPath: executable) else {
+                throw PackageActionError.fnmUnavailable
+            }
+            try validateNodeOperation(operation, version: version, versions: fnm.versions)
+            return PackageCommandRunner.runFNM(
+                fnmExecutable: executable,
+                fnmDir: fnm.fnmDir,
+                arguments: arguments,
+                timeout: timeout
+            )
+        }
+    }
+
+    private static func validateNodeOperation(
+        _ operation: PackageOperation,
+        version: String,
+        versions: [NodeVersion]
+    ) throws {
         switch operation.action {
         case .install:
-            if snapshot.nvm.versions.contains(where: { $0.version == version }) {
+            if versions.contains(where: { $0.version == version }) {
                 throw PackageActionError.invalidOperation("Node \(version) 已安装，无需重复安装")
             }
         case .uninstall:
-            guard let installed = snapshot.nvm.versions.first(where: { $0.version == version }) else {
+            guard let installed = versions.first(where: { $0.version == version }) else {
                 throw PackageActionError.invalidOperation("Node \(version) 尚未安装")
             }
             if installed.isActive || installed.isDefault {
@@ -591,13 +674,6 @@ public enum PackageActionExecutor {
         case .update:
             throw PackageActionError.invalidOperation("Node 版本不支持原地更新，请安装新版本后切换默认版本")
         }
-
-        return PackageCommandRunner.runNVM(
-            nvmDir: snapshot.nvm.nvmDir,
-            nvmScriptPath: script,
-            arguments: arguments,
-            timeout: timeout
-        )
     }
 
     private static func executeNPM(_ operation: PackageOperation, snapshot: ScanSnapshot, timeout: TimeInterval) throws -> PackageCommandResult {
@@ -605,15 +681,16 @@ public enum PackageActionExecutor {
             throw PackageActionError.invalidPackageName(operation.name)
         }
 
+        let manager = snapshot.nodeManager
         let targetNode: NodeVersion?
         if let explicit = operation.targetNodeVersion {
             let normalized = PackageValidator.normalizeNodeVersion(explicit) ?? explicit
-            guard let node = snapshot.nvm.versions.first(where: { $0.version == normalized }) else {
+            guard let node = manager.versions.first(where: { $0.version == normalized }) else {
                 throw PackageActionError.targetNodeUnavailable(explicit)
             }
             targetNode = node
-        } else if let active = snapshot.nvm.activeVersion {
-            targetNode = snapshot.nvm.versions.first(where: { $0.version == active })
+        } else if let active = manager.activeVersion {
+            targetNode = manager.versions.first(where: { $0.version == active })
         } else {
             targetNode = nil
         }

@@ -169,7 +169,7 @@ final class PackageCenterModel: ObservableObject {
     // MARK: - 加载与刷新
 
     func loadIfNeeded(snapshot: ScanSnapshot) {
-        normalizeTarget(availableVersions: snapshot.nvm.versions.map(\.version))
+        normalizeTarget(availableVersions: snapshot.nodeManager.versions.map(\.version))
         guard !isRefreshing, nodeState == .idle, npmLatestState == .idle, brewCatalogState == .idle else { return }
         refresh(snapshot: snapshot)
     }
@@ -193,7 +193,7 @@ final class PackageCenterModel: ObservableObject {
 
         let registries = PackageCatalogService.registryBaseURLs(currentURL: snapshot.registry.currentURL)
         var npmNameSet = Set(NpmRecommendedCatalog.all.map(\.name))
-        for version in snapshot.nvm.versions {
+        for version in snapshot.nodeManager.versions {
             for package in version.globalPackages {
                 npmNameSet.insert(package.name)
             }

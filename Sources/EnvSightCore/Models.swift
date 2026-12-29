@@ -57,6 +57,7 @@ public enum ToolCategory: String, Codable, CaseIterable, Identifiable, Sendable 
 public enum InstallSource: String, Codable, Hashable, Sendable {
     case homebrew
     case nvm
+    case fnm
     case nodeBundled
     case npmGlobal
     case pnpmGlobal
@@ -69,6 +70,7 @@ public enum InstallSource: String, Codable, Hashable, Sendable {
         switch self {
         case .homebrew: return "Homebrew"
         case .nvm: return "nvm"
+        case .fnm: return "fnm"
         case .nodeBundled: return "Node 附带"
         case .npmGlobal: return "npm 全局"
         case .pnpmGlobal: return "pnpm 全局"
@@ -111,7 +113,7 @@ public enum HealthKind: String, Codable, Sendable {
     case missingPath
     case loginShell
     case service
-    case nvmDefault
+    case nodeDefault
     case npmMirror
     case npmCustomRegistry
     case npmEnvOverride
@@ -422,6 +424,187 @@ public struct NVMInfo: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Node 版本管理器（nvm / fnm）
+
+public enum NodeManagerKind: String, Codable, Hashable, Sendable {
+    case nvm
+    case fnm
+
+    public var displayName: String { rawValue }
+
+    /// 对应的 Homebrew formula 名称，用于安装/更新管理工具自身。
+    public var brewFormula: String { rawValue }
+
+    /// 默认别名文件的相对路径（位于管理器根目录下）。
+    public var defaultAliasRelativePath: String {
+        switch self {
+        case .nvm: return "alias/default"
+        case .fnm: return "aliases/default"
+        }
+    }
+}
+
+public struct FNMInfo: Codable, Hashable, Sendable {
+    public var isInstalled: Bool
+    public var fnmDir: String
+    public var fnmExecutablePath: String?
+    public var defaultAliasRaw: String?
+    public var defaultVersion: String?
+    public var defaultAliasPath: String?
+    public var aliasError: String?
+    public var versions: [NodeVersion]
+
+    public init(
+        isInstalled: Bool = false,
+        fnmDir: String,
+        fnmExecutablePath: String? = nil,
+        defaultAliasRaw: String? = nil,
+        defaultVersion: String? = nil,
+        defaultAliasPath: String? = nil,
+        aliasError: String? = nil,
+        versions: [NodeVersion] = []
+    ) {
+        self.isInstalled = isInstalled
+        self.fnmDir = fnmDir
+        self.fnmExecutablePath = fnmExecutablePath
+        self.defaultAliasRaw = defaultAliasRaw
+        self.defaultVersion = defaultVersion
+        self.defaultAliasPath = defaultAliasPath
+        self.aliasError = aliasError
+        self.versions = versions
+    }
+
+    public var activeVersion: String? {
+        versions.first(where: { $0.isActive })?.version
+    }
+}
+
+/// 当前生效的 Node 版本管理器视图，把 nvm 与 fnm 的差异收敛到同一组字段。
+public struct NodeManagerInfo: Hashable, Sendable {
+    public var kind: NodeManagerKind
+    public var isInstalled: Bool
+    public var rootDir: String
+    public var scriptPath: String?
+    public var executablePath: String?
+    public var defaultAliasRaw: String?
+    public var defaultVersion: String?
+    public var defaultAliasPath: String?
+    public var aliasError: String?
+    public var versions: [NodeVersion]
+
+    public init(
+        kind: NodeManagerKind,
+        isInstalled: Bool,
+        rootDir: String,
+        scriptPath: String? = nil,
+        executablePath: String? = nil,
+        defaultAliasRaw: String? = nil,
+        defaultVersion: String? = nil,
+        defaultAliasPath: String? = nil,
+        aliasError: String? = nil,
+        versions: [NodeVersion] = []
+    ) {
+        self.kind = kind
+        self.isInstalled = isInstalled
+        self.rootDir = rootDir
+        self.scriptPath = scriptPath
+        self.executablePath = executablePath
+        self.defaultAliasRaw = defaultAliasRaw
+        self.defaultVersion = defaultVersion
+        self.defaultAliasPath = defaultAliasPath
+        self.aliasError = aliasError
+        self.versions = versions
+    }
+
+    public var displayName: String { kind.displayName }
+
+    public var activeVersion: String? {
+        versions.first(where: { $0.isActive })?.version
+    }
+
+    /// 是否具备执行安装、卸载等写操作的前置条件。
+    public var isReady: Bool {
+        guard isInstalled else { return false }
+        let fm = FileManager.default
+        switch kind {
+        case .nvm:
+            if let scriptPath, fm.fileExists(atPath: scriptPath) { return true }
+            return fm.fileExists(atPath: rootDir + "/nvm.sh")
+        case .fnm:
+            guard let executablePath else { return false }
+            return fm.isExecutableFile(atPath: executablePath)
+        }
+    }
+
+    public var defaultAliasResolvedPath: String {
+        defaultAliasPath ?? (rootDir as NSString).appendingPathComponent(kind.defaultAliasRelativePath)
+    }
+
+    /// 默认版本备份路径。fnm 的备份放在 .envsight/ 下，避免被 fnm 当作真实别名。
+    public var defaultBackupPath: String {
+        switch kind {
+        case .nvm:
+            return defaultAliasResolvedPath + ".envsight.bak"
+        case .fnm:
+            return (rootDir as NSString).appendingPathComponent(".envsight/default.envsight.bak")
+        }
+    }
+
+    /// 在同时安装 nvm 与 fnm 时选择当前生效的管理器：
+    /// 1. 当前 PATH 中 node 来自哪个管理器；
+    /// 2. 否则优先已安装的 nvm（保持原有默认行为），再回退 fnm；
+    /// 3. 都没安装时返回 nvm 视图，用于展示空状态。
+    public static func resolve(nvm: NVMInfo, fnm: FNMInfo?) -> NodeManagerInfo {
+        if let fnm, fnm.isInstalled, fnm.activeVersion != nil {
+            return fnm.managerInfo
+        }
+        if nvm.isInstalled, nvm.activeVersion != nil {
+            return nvm.managerInfo
+        }
+        if nvm.isInstalled {
+            return nvm.managerInfo
+        }
+        if let fnm, fnm.isInstalled {
+            return fnm.managerInfo
+        }
+        return nvm.managerInfo
+    }
+}
+
+public extension NVMInfo {
+    var managerInfo: NodeManagerInfo {
+        NodeManagerInfo(
+            kind: .nvm,
+            isInstalled: isInstalled,
+            rootDir: nvmDir,
+            scriptPath: nvmScriptPath,
+            executablePath: nil,
+            defaultAliasRaw: defaultAliasRaw,
+            defaultVersion: defaultVersion,
+            defaultAliasPath: defaultAliasPath,
+            aliasError: aliasError,
+            versions: versions
+        )
+    }
+}
+
+public extension FNMInfo {
+    var managerInfo: NodeManagerInfo {
+        NodeManagerInfo(
+            kind: .fnm,
+            isInstalled: isInstalled,
+            rootDir: fnmDir,
+            scriptPath: nil,
+            executablePath: fnmExecutablePath,
+            defaultAliasRaw: defaultAliasRaw,
+            defaultVersion: defaultVersion,
+            defaultAliasPath: defaultAliasPath,
+            aliasError: aliasError,
+            versions: versions
+        )
+    }
+}
+
 // MARK: - npm registry
 
 public struct RegistryPreset: Codable, Hashable, Identifiable, Sendable {
@@ -559,7 +742,7 @@ public struct MissingTool: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct ScanSnapshot: Codable, Sendable {
-    public static let currentSchemaVersion = 4
+    public static let currentSchemaVersion = 5
 
     public var schemaVersion: Int
     public var scannedAt: Date
@@ -571,6 +754,8 @@ public struct ScanSnapshot: Codable, Sendable {
     public var tools: [ToolItem]
     public var services: [ServiceInfo]
     public var nvm: NVMInfo
+    /// 检测到的 fnm 信息；旧版本快照为 nil。ui 与写操作统一通过 nodeManager 视图读取。
+    public var fnm: FNMInfo?
     public var registry: NPMRegistryState
     public var health: [HealthFinding]
     public var missingTools: [MissingTool]
@@ -597,6 +782,7 @@ public struct ScanSnapshot: Codable, Sendable {
         tools: [ToolItem],
         services: [ServiceInfo],
         nvm: NVMInfo,
+        fnm: FNMInfo? = nil,
         registry: NPMRegistryState,
         health: [HealthFinding],
         missingTools: [MissingTool],
@@ -621,6 +807,7 @@ public struct ScanSnapshot: Codable, Sendable {
         self.tools = tools
         self.services = services
         self.nvm = nvm
+        self.fnm = fnm
         self.registry = registry
         self.health = health
         self.missingTools = missingTools
@@ -634,6 +821,11 @@ public struct ScanSnapshot: Codable, Sendable {
         self.customCommandCount = customCommandCount
         self.brewFormulae = brewFormulae
         self.nginx = nginx
+    }
+
+    /// 当前生效的 Node 版本管理器（nvm 或 fnm）。
+    public var nodeManager: NodeManagerInfo {
+        NodeManagerInfo.resolve(nvm: nvm, fnm: fnm)
     }
 
     public var catalogTools: [ToolItem] { tools.filter(\.isCataloged) }

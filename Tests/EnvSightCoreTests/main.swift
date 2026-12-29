@@ -115,6 +115,7 @@ private func makeSampleSnapshot() -> ScanSnapshot {
     let pathEntry = PathEntryInfo(index: 0, path: "/usr/bin", exists: true, isDirectory: true, isSystem: true, kind: "系统目录", commandCount: 0, duplicateCount: 1)
     let service = ServiceInfo(name: "nginx", displayName: "Nginx", statusRaw: "started", isRunning: true, isRegistered: true, pid: 1414, user: "tester", plistPath: "/tmp/homebrew.mxcl.nginx.plist", command: "/opt/homebrew/bin/nginx", logPath: "/tmp/access.log", errorLogPath: "/tmp/error.log")
     let nvm = NVMInfo(isInstalled: true, nvmDir: "/Users/tester/.nvm", defaultVersion: "v22.23.1", versions: [NodeVersion(version: "v22.23.1", path: "/Users/tester/.nvm/versions/node/v22.23.1", binPath: "/Users/tester/.nvm/versions/node/v22.23.1/bin", isDefault: true, isActive: false)])
+    let fnm = FNMInfo(isInstalled: false, fnmDir: "/Users/tester/.local/share/fnm", versions: [])
     let registry = NPMRegistryState(currentURL: "https://registry.npmmirror.com/", currentName: "npmmirror（淘宝）", currentPresetID: "npmmirror", npmrcPath: "/Users/tester/.npmrc", npmrcExists: true, nrmInstalled: false)
     let nginxSample = NginxInfo(
         binaryPath: "/opt/homebrew/bin/nginx",
@@ -145,6 +146,7 @@ private func makeSampleSnapshot() -> ScanSnapshot {
         tools: [tool],
         services: [service],
         nvm: nvm,
+        fnm: fnm,
         registry: registry,
         health: [HealthFinding(id: "h1", severity: .warning, kind: .duplicatePath, title: "PATH 重复", detail: "重复目录")],
         missingTools: [MissingTool(id: "m1", name: "jq", command: "jq", category: .devTool, summary: "JSON 工具", installCommand: "brew install jq")],
@@ -193,6 +195,10 @@ checkEqual(ShellPathParser.extractPath(from: shellOutput), "/usr/bin:/opt/homebr
 check(ShellPathParser.extractPath(from: "no markers here") == nil, "缺少 marker 返回 nil")
 check(ShellPathParser.extractPath(from: "\(ShellPathParser.beginMarker)   \(ShellPathParser.endMarker)") == nil, "空白 PATH 返回 nil")
 checkEqual(ShellPathParser.split("/a:/b::/c:"), ["/a", "/b", "/c"], "split 丢弃空段")
+let fnmDirOutput = "boot\n\(ShellPathParser.fnmDirBeginMarker)\n/custom/fnm dir\n\(ShellPathParser.fnmDirEndMarker)\n"
+checkEqual(ShellPathParser.extractFnmDir(from: fnmDirOutput), "/custom/fnm dir", "提取 FNM_DIR marker（允许含空格）")
+check(ShellPathParser.extractFnmDir(from: "\(ShellPathParser.fnmDirBeginMarker)   \(ShellPathParser.fnmDirEndMarker)") == nil, "空白 FNM_DIR 返回 nil")
+check(ShellPathParser.extractFnmDir(from: "no fnm markers") == nil, "缺少 FNM_DIR marker 返回 nil")
 checkEqual(ShellPathParser.canonicalPath("/opt/homebrew/bin/"), "/opt/homebrew/bin", "去除末尾斜杠")
 checkEqual(ShellPathParser.canonicalPath("/"), "/", "根目录保留")
 checkEqual(ShellPathParser.abbreviateHome("/Users/chenpan/.nvm", home: "/Users/chenpan"), "~/.nvm", "缩写家目录")
@@ -215,6 +221,14 @@ checkEqual(SystemPathClassifier.kind(for: "/Users/chenpan/.nvm/versions/node/v26
 checkEqual(SystemPathClassifier.kind(for: "/tmp/envsight-custom-bin"), "自定义目录", "kind 自定义目录")
 checkEqual(SystemPathClassifier.nodeVersion(fromNVMExecutablePath: "/Users/chenpan/.nvm/versions/node/v22.23.1/bin/node"), "v22.23.1", "从可执行文件路径提取 nvm 版本")
 check(SystemPathClassifier.nodeVersion(fromNVMExecutablePath: "/opt/homebrew/bin/node") == nil, "非 nvm 路径返回 nil")
+checkEqual(SystemPathClassifier.kind(for: "/Users/chenpan/.local/share/fnm/node-versions/v26.15.1/installation/bin"), "fnm · Node v26.15.1", "kind fnm Node 版本")
+checkEqual(SystemPathClassifier.nodeVersion(fromFNMExecutablePath: "/Users/chenpan/.local/share/fnm/node-versions/v26.15.1/installation/bin/node"), "v26.15.1", "从 fnm 可执行文件路径提取版本")
+checkEqual(SystemPathClassifier.nodeVersion(fromFNMExecutablePath: "/Users/chenpan/.local/share/fnm/node-versions/v26.15.1/installation"), "v26.15.1", "从 fnm installation 目录提取版本")
+checkEqual(SystemPathClassifier.nodeVersion(fromFNMExecutablePath: "/tmp/fnm/node-versions/v22.23.1/installation"), "v22.23.1", "从自定义 fnm 目录提取版本")
+check(SystemPathClassifier.nodeVersion(fromFNMExecutablePath: "/Users/chenpan/.local/bin/node") == nil, "非 fnm 路径返回 nil")
+check(SystemPathClassifier.nodeVersion(fromFNMExecutablePath: "/tmp/fnm/node-versions/v26.15.1/other") == nil, "缺少 installation 目录不算 fnm 版本")
+checkEqual(SystemPathClassifier.kind(for: "/Users/chenpan/.local/share/fnm"), "fnm", "kind fnm 根目录")
+checkEqual(SystemPathClassifier.kind(for: "/Users/chenpan/.local/state/fnm_multishells/123_456/bin"), "fnm", "kind fnm multishell 目录")
 
 // MARK: - 4. PATH 审计
 
@@ -458,6 +472,191 @@ if let parsed = NodeScanner.readPackage(at: pkgDir) {
 }
 check(NodeScanner.readPackage(at: pkgDir.appendingPathComponent("missing")) == nil, "readPackage 缺失目录返回 nil")
 
+// MARK: - 7b. fnm 扫描、管理器选择与默认版本
+
+suite("NodeManagerInfo 选择")
+let activeFNMVersion = NodeVersion(version: "v26.15.1", path: "/tmp/fnm/node-versions/v26.15.1/installation", binPath: "/tmp/fnm/node-versions/v26.15.1/installation/bin", isActive: true)
+let idleNVMInfo = NVMInfo(isInstalled: true, nvmDir: "/tmp/nvm", versions: [NodeVersion(version: "v22.23.1", path: "/tmp/nvm/versions/node/v22.23.1", binPath: "/tmp/nvm/versions/node/v22.23.1/bin")])
+let idleFNMInfo = FNMInfo(isInstalled: true, fnmDir: "/tmp/fnm", versions: [NodeVersion(version: "v22.23.1", path: "/tmp/fnm/node-versions/v22.23.1/installation", binPath: "/tmp/fnm/node-versions/v22.23.1/installation/bin")])
+checkEqual(NodeManagerInfo.resolve(nvm: NVMInfo(isInstalled: false, nvmDir: "/tmp/nvm"), fnm: FNMInfo(isInstalled: true, fnmDir: "/tmp/fnm", versions: [activeFNMVersion])).kind, .fnm, "仅安装 fnm 时选择 fnm")
+checkEqual(NodeManagerInfo.resolve(nvm: idleNVMInfo, fnm: FNMInfo(isInstalled: false, fnmDir: "/tmp/fnm")).kind, .nvm, "仅安装 nvm 时选择 nvm")
+checkEqual(NodeManagerInfo.resolve(nvm: idleNVMInfo, fnm: idleFNMInfo).kind, .nvm, "两者都安装且无生效版本时保持 nvm")
+checkEqual(NodeManagerInfo.resolve(nvm: idleNVMInfo, fnm: FNMInfo(isInstalled: true, fnmDir: "/tmp/fnm", versions: [activeFNMVersion])).kind, .fnm, "两者都安装且 PATH 生效 fnm 版本时选择 fnm")
+checkEqual(NodeManagerInfo.resolve(nvm: NVMInfo(isInstalled: false, nvmDir: "/tmp/nvm"), fnm: nil).kind, .nvm, "都未安装时回退 nvm 空视图")
+
+suite("NodeScanner.scanFNM（临时目录）")
+let fnmScanRoot = makeTempDir("fnm-scan")
+defer { removeTempDir(fnmScanRoot) }
+let fnmV22Install = fnmScanRoot.appendingPathComponent("node-versions/v22.23.1/installation", isDirectory: true)
+let fnmV26Install = fnmScanRoot.appendingPathComponent("node-versions/v26.15.1/installation", isDirectory: true)
+try? FileManager.default.createDirectory(at: fnmV22Install.appendingPathComponent("bin"), withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: fnmV26Install.appendingPathComponent("bin"), withIntermediateDirectories: true)
+writeExecutable(fnmV22Install.appendingPathComponent("bin/node"), "#!/bin/sh\nexit 0\n")
+writeExecutable(fnmV26Install.appendingPathComponent("bin/node"), "#!/bin/sh\nexit 0\n")
+writeFile(fnmV22Install.appendingPathComponent("lib/node_modules/nrm/package.json"), "{\"name\":\"nrm\",\"version\":\"2.1.0\",\"bin\":{\"nrm\":\"./index.js\"}}")
+writeFile(fnmV26Install.appendingPathComponent("lib/node_modules/@scope/demo/package.json"), "{\"name\":\"@scope/demo\",\"version\":\"1.0.0\",\"bin\":{\"demo\":\"./cli.js\"}}")
+try? FileManager.default.createDirectory(at: fnmScanRoot.appendingPathComponent("aliases"), withIntermediateDirectories: true)
+try? FileManager.default.createSymbolicLink(
+    atPath: fnmScanRoot.appendingPathComponent("aliases/default").path,
+    withDestinationPath: fnmV22Install.path
+)
+let fnmPathDir = makeTempDir("fnm-path")
+defer { removeTempDir(fnmPathDir) }
+try? FileManager.default.createSymbolicLink(
+    atPath: fnmPathDir.appendingPathComponent("node").path,
+    withDestinationPath: fnmV26Install.appendingPathComponent("bin/node").path
+)
+let fnmScanned = NodeScanner.scanFNM(fnmDir: fnmScanRoot, fnmExecutablePath: "/opt/homebrew/bin/fnm", pathEntries: [fnmPathDir.path])
+check(fnmScanned.isInstalled, "scanFNM 识别已安装")
+checkEqual(fnmScanned.fnmDir, fnmScanRoot.path, "scanFNM 记录 fnm 目录")
+checkEqual(fnmScanned.fnmExecutablePath, "/opt/homebrew/bin/fnm", "scanFNM 记录 fnm 可执行文件")
+checkEqual(fnmScanned.defaultAliasRaw, "v22.23.1", "scanFNM 解析 aliases/default 符号链接")
+checkEqual(fnmScanned.defaultVersion, "v22.23.1", "scanFNM 默认版本")
+checkEqual(fnmScanned.defaultAliasPath, fnmScanRoot.appendingPathComponent("aliases/default").path, "scanFNM 别名路径")
+check(fnmScanned.aliasError == nil, "scanFNM 正常别名无错误")
+checkEqual(fnmScanned.versions.map(\.version), ["v26.15.1", "v22.23.1"], "scanFNM 按版本降序")
+if let v22 = fnmScanned.versions.first(where: { $0.version == "v22.23.1" }),
+   let v26 = fnmScanned.versions.first(where: { $0.version == "v26.15.1" }) {
+    check(v22.isDefault && !v22.isActive, "fnm 默认版本标记正确")
+    check(v26.isActive && !v26.isDefault, "fnm 当前生效版本标记正确")
+    checkEqual(v22.path, fnmV22Install.path, "fnm 版本 path 指向 installation")
+    checkEqual(v22.binPath, fnmV22Install.appendingPathComponent("bin").path, "fnm 版本 binPath")
+    checkEqual(v22.globalPackages.map(\.name), ["nrm"], "fnm 版本全局包扫描")
+    checkEqual(v26.globalPackages.map(\.name), ["@scope/demo"], "fnm 版本作用域全局包扫描")
+} else {
+    check(false, "scanFNM 应返回 v22 与 v26 两个版本")
+}
+check(fnmScanned.activeVersion == "v26.15.1", "scanFNM activeVersion 派生")
+
+let emptyFnmRoot = makeTempDir("fnm-empty-install")
+defer { removeTempDir(emptyFnmRoot) }
+let emptyFnmScanned = NodeScanner.scanFNM(fnmDir: emptyFnmRoot, fnmExecutablePath: "/opt/homebrew/bin/fnm", pathEntries: [])
+check(emptyFnmScanned.isInstalled, "仅有 fnm 可执行文件时视为已安装")
+check(emptyFnmScanned.versions.isEmpty, "空 fnm 目录无版本")
+check(emptyFnmScanned.defaultAliasRaw == nil && emptyFnmScanned.aliasError == nil, "空 fnm 目录无默认别名错误")
+
+let brokenFnmRoot = makeTempDir("fnm-broken-alias")
+defer { removeTempDir(brokenFnmRoot) }
+try? FileManager.default.createDirectory(at: brokenFnmRoot.appendingPathComponent("node-versions/v20.1.0/installation"), withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: brokenFnmRoot.appendingPathComponent("aliases"), withIntermediateDirectories: true)
+try? FileManager.default.createSymbolicLink(
+    atPath: brokenFnmRoot.appendingPathComponent("aliases/default").path,
+    withDestinationPath: "../missing-target"
+)
+let brokenFnmScanned = NodeScanner.scanFNM(fnmDir: brokenFnmRoot, fnmExecutablePath: "/opt/homebrew/bin/fnm", pathEntries: [])
+check(brokenFnmScanned.defaultVersion == nil, "无效 fnm 别名不产生默认版本")
+check(brokenFnmScanned.aliasError?.contains("无法解析") == true, "无效 fnm 别名记录 aliasError")
+
+suite("EnvironmentScanner FNM_DIR 解析")
+let customShellFnmDir = EnvironmentScanner.resolvedFnmDir(
+    home: URL(fileURLWithPath: "/Users/tester"),
+    shellFnmDir: "/tmp/envsight-custom-fnm"
+)
+checkEqual(customShellFnmDir.path, "/tmp/envsight-custom-fnm", "登录 shell 导出的 FNM_DIR 优先于默认目录")
+let blankShellFnmDir = EnvironmentScanner.resolvedFnmDir(
+    home: URL(fileURLWithPath: "/Users/tester"),
+    shellFnmDir: "   "
+)
+check(!blankShellFnmDir.path.isEmpty, "空白 shell FNM_DIR 不会产生空路径")
+
+suite("FNMDefaultManager（临时目录）")
+let fnmMgrRoot = makeTempDir("fnm-default")
+defer { removeTempDir(fnmMgrRoot) }
+let fnmMgrV22 = fnmMgrRoot.appendingPathComponent("node-versions/v22.23.1/installation", isDirectory: true)
+let fnmMgrV26 = fnmMgrRoot.appendingPathComponent("node-versions/v26.15.1/installation", isDirectory: true)
+try? FileManager.default.createDirectory(at: fnmMgrV22, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: fnmMgrV26, withIntermediateDirectories: true)
+do {
+    let result = try FNMDefaultManager.setDefault(version: "22.23.1", fnmDir: fnmMgrRoot)
+    check(result.previousRaw == nil, "fnm 首次设置 previousRaw 为 nil")
+    check(result.backupPath == nil, "fnm 首次设置不产生备份")
+    checkEqual(result.newRaw, "v22.23.1", "fnm newRaw 归一化")
+    checkEqual(result.defaultAliasPath, fnmMgrRoot.appendingPathComponent("aliases/default").path, "fnm 默认别名路径")
+    let dest = (try? FileManager.default.destinationOfSymbolicLink(atPath: FNMDefaultManager.aliasFilePath(fnmDir: fnmMgrRoot))) ?? ""
+    checkEqual(URL(fileURLWithPath: dest).standardizedFileURL.path, fnmMgrV22.standardizedFileURL.path, "fnm aliases/default 指向目标 installation")
+} catch {
+    check(false, "FNMDefaultManager 首次设置不应抛错", "\(error)")
+}
+do {
+    let result = try FNMDefaultManager.setDefault(version: "v26.15.1", fnmDir: fnmMgrRoot)
+    checkEqual(URL(fileURLWithPath: result.previousRaw ?? "").standardizedFileURL.path, fnmMgrV22.standardizedFileURL.path, "fnm 第二次切换记录旧链接")
+    check(result.backupPath != nil && FileManager.default.fileExists(atPath: result.backupPath ?? ""), "fnm 切换生成备份符号链接")
+    let expectedBackupPath = fnmMgrRoot.appendingPathComponent(".envsight/default.envsight.bak").path
+    checkEqual(result.backupPath, expectedBackupPath, "fnm 备份路径位于 .envsight 而非 aliases")
+    checkEqual(FNMDefaultManager.backupFilePath(fnmDir: fnmMgrRoot), expectedBackupPath, "fnm backupFilePath 返回 .envsight 路径")
+    let backupDest = (try? FileManager.default.destinationOfSymbolicLink(atPath: result.backupPath ?? "")) ?? ""
+    checkEqual(URL(fileURLWithPath: backupDest).standardizedFileURL.path, fnmMgrV22.standardizedFileURL.path, "fnm 备份保留原链接目标")
+    let dest = (try? FileManager.default.destinationOfSymbolicLink(atPath: FNMDefaultManager.aliasFilePath(fnmDir: fnmMgrRoot))) ?? ""
+    checkEqual(URL(fileURLWithPath: dest).standardizedFileURL.path, fnmMgrV26.standardizedFileURL.path, "fnm 默认版本切到 v26")
+
+    // 模拟 fnm 卸载旧版本时清理 aliases/ 下指向旧版本的别名：备份位于 .envsight，应不受影响。
+    let fnmAliasesDir = fnmMgrRoot.appendingPathComponent("aliases")
+    let customAlias = fnmAliasesDir.appendingPathComponent("my-alias")
+    try? FileManager.default.createSymbolicLink(atPath: customAlias.path, withDestinationPath: fnmMgrV22.path)
+    if let aliasNames = try? FileManager.default.contentsOfDirectory(atPath: fnmAliasesDir.path) {
+        for name in aliasNames where name != "default" {
+            try? FileManager.default.removeItem(at: fnmAliasesDir.appendingPathComponent(name))
+        }
+    }
+    check(!FileManager.default.fileExists(atPath: customAlias.path), "模拟 fnm 卸载会清理 aliases 下的自定义别名")
+    check(FileManager.default.fileExists(atPath: expectedBackupPath), "fnm 备份不随 aliases 清理或卸载旧版本消失")
+} catch {
+    check(false, "FNMDefaultManager 第二次切换不应抛错", "\(error)")
+}
+let fnmDefaultBeforeBad = (try? FileManager.default.destinationOfSymbolicLink(atPath: FNMDefaultManager.aliasFilePath(fnmDir: fnmMgrRoot))) ?? ""
+expectThrows("fnm 拒绝路径穿越版本号", FNMDefaultError.self) {
+    _ = try FNMDefaultManager.setDefault(version: "../../etc/passwd", fnmDir: fnmMgrRoot)
+}
+expectThrows("fnm 拒绝带 shell 元字符的版本号", FNMDefaultError.self) {
+    _ = try FNMDefaultManager.setDefault(version: "26.15.1; rm -rf /", fnmDir: fnmMgrRoot)
+}
+expectThrows("fnm 拒绝未安装的版本", FNMDefaultError.self) {
+    _ = try FNMDefaultManager.setDefault(version: "26.99.0", fnmDir: fnmMgrRoot)
+}
+let fnmDefaultAfterBad = (try? FileManager.default.destinationOfSymbolicLink(atPath: FNMDefaultManager.aliasFilePath(fnmDir: fnmMgrRoot))) ?? ""
+checkEqual(fnmDefaultAfterBad, fnmDefaultBeforeBad, "fnm 设置失败时默认链接保持不变")
+let fnmDefaultScan = NodeScanner.scanFNM(fnmDir: fnmMgrRoot, fnmExecutablePath: "/opt/homebrew/bin/fnm", pathEntries: [])
+checkEqual(fnmDefaultScan.defaultVersion, "v26.15.1", "FNMDefaultManager 写入后可被 scanFNM 解析")
+check(fnmDefaultScan.versions.first(where: { $0.version == "v26.15.1" })?.isDefault == true, "FNMDefaultManager 写入后默认版本标记")
+
+let fnmGuardRoot = makeTempDir("fnm-default-guard")
+defer { removeTempDir(fnmGuardRoot) }
+let fnmGuardV22 = fnmGuardRoot.appendingPathComponent("node-versions/v22.23.1/installation", isDirectory: true)
+let fnmGuardV26 = fnmGuardRoot.appendingPathComponent("node-versions/v26.15.1/installation", isDirectory: true)
+try? FileManager.default.createDirectory(at: fnmGuardV22, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: fnmGuardV26, withIntermediateDirectories: true)
+let fnmGuardAliases = fnmGuardRoot.appendingPathComponent("aliases")
+let fnmGuardDefaultDir = fnmGuardAliases.appendingPathComponent("default")
+let fnmGuardAliaSentinel = fnmGuardDefaultDir.appendingPathComponent("keep.txt")
+try? FileManager.default.createDirectory(at: fnmGuardDefaultDir, withIntermediateDirectories: true)
+writeFile(fnmGuardAliaSentinel, "keep")
+expectThrows("fnm 拒绝覆盖目录型 aliases/default", FNMDefaultError.self) {
+    _ = try FNMDefaultManager.setDefault(version: "22.23.1", fnmDir: fnmGuardRoot)
+}
+check(FileManager.default.fileExists(atPath: fnmGuardAliaSentinel.path), "目录型 aliases/default 未被递归删除")
+
+let fnmBackupGuardRoot = makeTempDir("fnm-backup-guard")
+defer { removeTempDir(fnmBackupGuardRoot) }
+let fnmBackupGuardV22 = fnmBackupGuardRoot.appendingPathComponent("node-versions/v22.23.1/installation", isDirectory: true)
+let fnmBackupGuardV26 = fnmBackupGuardRoot.appendingPathComponent("node-versions/v26.15.1/installation", isDirectory: true)
+try? FileManager.default.createDirectory(at: fnmBackupGuardV22, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: fnmBackupGuardV26, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: fnmBackupGuardRoot.appendingPathComponent("aliases"), withIntermediateDirectories: true)
+try? FileManager.default.createSymbolicLink(
+    atPath: fnmBackupGuardRoot.appendingPathComponent("aliases/default").path,
+    withDestinationPath: fnmBackupGuardV22.path
+)
+let fnmBackupGuardDir = fnmBackupGuardRoot.appendingPathComponent(".envsight/default.envsight.bak", isDirectory: true)
+let fnmBackupGuardSentinel = fnmBackupGuardDir.appendingPathComponent("keep.txt")
+try? FileManager.default.createDirectory(at: fnmBackupGuardDir, withIntermediateDirectories: true)
+writeFile(fnmBackupGuardSentinel, "keep")
+expectThrows("fnm 拒绝覆盖目录型备份文件", FNMDefaultError.self) {
+    _ = try FNMDefaultManager.setDefault(version: "26.15.1", fnmDir: fnmBackupGuardRoot)
+}
+let fnmBackupGuardAfter = (try? FileManager.default.destinationOfSymbolicLink(atPath: fnmBackupGuardRoot.appendingPathComponent("aliases/default").path)) ?? ""
+checkEqual(URL(fileURLWithPath: fnmBackupGuardAfter).standardizedFileURL.path, fnmBackupGuardV22.standardizedFileURL.path, "备份文件为目录时默认链接保持不变")
+check(FileManager.default.fileExists(atPath: fnmBackupGuardSentinel.path), "目录型备份文件未被递归删除")
+
 // MARK: - 8. Homebrew 解析
 
 suite("BrewPathParser / HomebrewScanner JSON 解析")
@@ -629,6 +828,8 @@ do {
         checkEqual(loaded.services.first?.pid, 1414, "服务 PID 往返")
         checkEqual(loaded.services.first?.statusTitle, "运行中", "服务状态派生属性")
         checkEqual(loaded.nvm.defaultVersion, "v22.23.1", "nvm 字段往返")
+        checkEqual(loaded.fnm?.fnmDir, "/Users/tester/.local/share/fnm", "fnm 字段往返")
+        checkEqual(loaded.nodeManager.kind, .nvm, "快照 nodeManager 选择 nvm")
         checkEqual(loaded.registry.currentURL, "https://registry.npmmirror.com/", "registry 字段往返")
         checkEqual(loaded.health.count, 1, "health 往返")
         checkEqual(loaded.missingTools.count, 1, "missingTools 往返")
@@ -639,7 +840,7 @@ do {
         checkEqual(loaded.brewFormulae.first?.name, "nginx", "brewFormulae 名称往返")
         checkEqual(loaded.brewFormulae.first?.installedVersions, ["1.29.0"], "brewFormulae 版本往返")
         check(loaded.brewFormulae.first?.outdated == true && loaded.brewFormulae.first?.latestVersion == "1.29.1", "brewFormulae 可更新字段往返")
-        checkEqual(ScanSnapshot.currentSchemaVersion, 4, "schemaVersion 已升级到 4")
+        checkEqual(ScanSnapshot.currentSchemaVersion, 5, "schemaVersion 已升级到 5")
         checkEqual(loaded.nginx?.projects.count, 1, "nginx 项目字段往返")
         checkEqual(loaded.nginx?.projects.first?.browserURLString, "http://localhost:8080/", "nginx 项目 URL 往返")
         checkEqual(loaded.catalogTools.count, 1, "catalogTools 派生")
@@ -747,6 +948,11 @@ checkEqual(PackageCommandBuilder.nvmArguments(action: .install, version: "26.15.
 checkEqual(PackageCommandBuilder.nvmArguments(action: .uninstall, version: "v22.23.1"), ["uninstall", "v22.23.1"], "nvm uninstall 参数")
 check(PackageCommandBuilder.nvmArguments(action: .update, version: "v26.15.1") == nil, "nvm 不支持 update 参数")
 check(PackageCommandBuilder.nvmArguments(action: .install, version: "v26.15.1; rm -rf /") == nil, "nvm 拒绝注入版本号")
+checkEqual(PackageCommandBuilder.fnmArguments(action: .install, version: "v26.15.1"), ["install", "v26.15.1"], "fnm install 参数")
+checkEqual(PackageCommandBuilder.fnmArguments(action: .install, version: "26.15.1"), ["install", "v26.15.1"], "fnm install 自动补 v")
+checkEqual(PackageCommandBuilder.fnmArguments(action: .uninstall, version: "v22.23.1"), ["uninstall", "v22.23.1"], "fnm uninstall 参数")
+check(PackageCommandBuilder.fnmArguments(action: .update, version: "v26.15.1") == nil, "fnm 不支持 update 参数")
+check(PackageCommandBuilder.fnmArguments(action: .install, version: "v26.15.1; rm -rf /") == nil, "fnm 拒绝注入版本号")
 checkEqual(PackageCommandBuilder.npmArguments(action: .install, name: "nrm"), ["install", "-g", "nrm@latest"], "npm install 参数")
 checkEqual(PackageCommandBuilder.npmArguments(action: .update, name: "@angular/cli", versionSelector: "latest"), ["install", "-g", "@angular/cli@latest"], "npm update 使用 install -g name@version")
 checkEqual(PackageCommandBuilder.npmArguments(action: .uninstall, name: "@angular/cli"), ["uninstall", "-g", "@angular/cli"], "npm uninstall 参数")
@@ -783,6 +989,18 @@ checkEqual(installNodeOp.title, "安装 Node v26.15.1", "安装 Node 操作标�
 checkEqual(installNodeOp.commandPreview, "nvm install v26.15.1", "Node 安装命令预览")
 let uninstallNodeOp = PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v20.20.2")
 checkEqual(uninstallNodeOp.commandPreview, "nvm uninstall v20.20.2", "Node 卸载命令预览")
+let fnmInstallNodeOp = PackageOperation(action: .install, ecosystem: .nvm, name: "v26.15.1", targetVersion: "v26.15.1", nodeManager: .fnm)
+checkEqual(fnmInstallNodeOp.commandPreview, "fnm install v26.15.1", "fnm Node 安装命令预览")
+checkEqual(fnmInstallNodeOp.auditLabel, "fnm install v26.15.1", "fnm Node 审计标签")
+let fnmUninstallNodeOp = PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v20.20.2", nodeManager: .fnm)
+checkEqual(fnmUninstallNodeOp.commandPreview, "fnm uninstall v20.20.2", "fnm Node 卸载命令预览")
+if let fnmOpData = try? JSONEncoder().encode(fnmInstallNodeOp),
+   let fnmOpDecoded = try? JSONDecoder().decode(PackageOperation.self, from: fnmOpData) {
+    checkEqual(fnmOpDecoded.nodeManager, .fnm, "PackageOperation nodeManager Codable 往返")
+    checkEqual(fnmOpDecoded, fnmInstallNodeOp, "fnm PackageOperation Codable 往返")
+} else {
+    check(false, "fnm PackageOperation Codable 往返")
+}
 checkEqual(PackageEcosystem.npm.title, "npm 全局包", "生态中文标题")
 checkEqual(PackageAction.update.title, "更新", "动作中文标题")
 if let opData = try? JSONEncoder().encode(installNpmOp),
@@ -933,6 +1151,30 @@ check(!FileManager.default.fileExists(atPath: nvmInjectionMarker.path), "参数�
 let missingNvmResult = PackageCommandRunner.runNVM(nvmDir: pkgRunnerDir.appendingPathComponent("missing-nvm").path, arguments: ["install", "v26.15.1"], timeout: 10)
 check(!missingNvmResult.success && missingNvmResult.status == -1, "缺少 nvm.sh 时 runNVM 返回失败")
 check(missingNvmResult.output.contains("找不到 nvm.sh"), "缺少 nvm.sh 的提示可读")
+
+// 假 fnm
+let fakeFnmRoot = pkgRunnerDir.appendingPathComponent("fnm-runner", isDirectory: true)
+let fakeFnmExecutable = fakeFnmRoot.appendingPathComponent("fnm")
+let fakeFnmDataDir = fakeFnmRoot.appendingPathComponent("data")
+writeExecutable(fakeFnmExecutable, #"""
+#!/bin/sh
+printf 'FNM_ARGS=%s\n' "$*"
+printf 'FNM_DIR=%s\n' "$FNM_DIR"
+printf 'PATH_HEAD=%s\n' "${PATH%%:*}"
+"""#)
+let fnmRunnerResult = PackageCommandRunner.runFNM(fnmExecutable: fakeFnmExecutable.path, fnmDir: fakeFnmDataDir.path, arguments: ["install", "v26.15.1"], timeout: 20)
+check(fnmRunnerResult.success, "runFNM 假 fnm 执行成功", fnmRunnerResult.output)
+check(fnmRunnerResult.output.contains("FNM_ARGS=install v26.15.1"), "runFNM 参数完整传入假 fnm", fnmRunnerResult.output)
+check(fnmRunnerResult.output.contains("FNM_DIR=\(fakeFnmDataDir.path)"), "runFNM 导出 FNM_DIR", fnmRunnerResult.output)
+check(fnmRunnerResult.output.contains("PATH_HEAD=/opt/homebrew/bin"), "runFNM 设置基础 PATH", fnmRunnerResult.output)
+let fnmInjectionMarker = pkgRunnerDir.appendingPathComponent("fnm-injected")
+let fnmInjectedResult = PackageCommandRunner.runFNM(fnmExecutable: fakeFnmExecutable.path, fnmDir: fakeFnmDataDir.path, arguments: ["install", "v26.15.1; touch \(fnmInjectionMarker.path)"], timeout: 20)
+check(fnmInjectedResult.success, "runFNM 特殊字符参数不破坏命令", fnmInjectedResult.output)
+check(fnmInjectedResult.output.contains("FNM_ARGS=install v26.15.1; touch \(fnmInjectionMarker.path)"), "runFNM 注入字符串仅作为字面量参数")
+check(!FileManager.default.fileExists(atPath: fnmInjectionMarker.path), "runFNM 参数中的 shell 片段不会被执行")
+let missingFnmResult = PackageCommandRunner.runFNM(fnmExecutable: fakeFnmRoot.appendingPathComponent("missing-fnm").path, fnmDir: fakeFnmDataDir.path, arguments: ["install", "v26.15.1"], timeout: 10)
+check(!missingFnmResult.success && missingFnmResult.status == -1, "缺少 fnm 可执行文件时 runFNM 返回失败")
+check(missingFnmResult.output.contains("找不到 fnm"), "缺少 fnm 的提示可读")
 
 // 假 npm
 let fakeNodeBin = pkgRunnerDir.appendingPathComponent("node-v26/bin", isDirectory: true)
@@ -1102,6 +1344,80 @@ expectPackageError("缺少 nvm.sh 时拒绝 Node 操作", contains: "nvm") {
     _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .nvm, name: "v24.24.0"), snapshot: missingScriptSnap, timeout: 20)
 }
 
+// 假 fnm
+let execFnmDir = execDir.appendingPathComponent("fnm", isDirectory: true)
+let execFnmArgsFile = execFnmDir.appendingPathComponent("fnm-args.txt")
+try? FileManager.default.createDirectory(at: execFnmDir, withIntermediateDirectories: true)
+let fakeExecFnm = execDir.appendingPathComponent("fake-fnm", isDirectory: true).appendingPathComponent("fnm")
+writeExecutable(fakeExecFnm, #"""
+#!/bin/sh
+printf '%s\n' "$@" > "\#(execFnmArgsFile.path)"
+printf 'FNM_DIR=%s\n' "$FNM_DIR"
+printf 'fake fnm %s\n' "$*"
+"""#)
+let execFnmV22 = NodeVersion(version: "v22.23.1", path: execFnmDir.path + "/node-versions/v22.23.1/installation", binPath: execFnmDir.path + "/node-versions/v22.23.1/installation/bin", isDefault: true, isActive: false)
+let execFnmV26 = NodeVersion(version: "v26.15.1", path: execFnmDir.path + "/node-versions/v26.15.1/installation", binPath: execFnmDir.path + "/node-versions/v26.15.1/installation/bin", isDefault: false, isActive: true)
+let execFnmV20 = NodeVersion(version: "v20.20.2", path: execFnmDir.path + "/node-versions/v20.20.2/installation", binPath: execFnmDir.path + "/node-versions/v20.20.2/installation/bin")
+var fnmSnap = packageTestSnapshot()
+fnmSnap.fnm = FNMInfo(isInstalled: true, fnmDir: execFnmDir.path, fnmExecutablePath: fakeExecFnm.path, defaultVersion: "v22.23.1", versions: [execFnmV22, execFnmV26, execFnmV20])
+checkEqual(fnmSnap.nodeManager.kind, .fnm, "仅 fnm 快照选择 fnm 管理器")
+
+let fnmInstallNodeResult = runPackageOperation(
+    "fnm Node 安装执行成功",
+    PackageOperation(action: .install, ecosystem: .nvm, name: "26.24.0", nodeManager: .fnm),
+    snapshot: fnmSnap
+)
+check(fnmInstallNodeResult?.success == true, "fnm Node 安装执行成功", fnmInstallNodeResult?.output ?? "无结果")
+checkEqual(readTrimmedLines(execFnmArgsFile), ["install", "v26.24.0"], "Node 安装通过 fnm install vX 执行")
+check((fnmInstallNodeResult?.output ?? "").contains("FNM_DIR=\(execFnmDir.path)"), "fnm 安装传递 FNM_DIR", fnmInstallNodeResult?.output ?? "")
+
+let fnmAutoInstallResult = runPackageOperation(
+    "fnm 快照自动选择 fnm 安装",
+    PackageOperation(action: .install, ecosystem: .nvm, name: "v24.24.0"),
+    snapshot: fnmSnap
+)
+check(fnmAutoInstallResult?.success == true, "未显式指定管理器时按快照选择 fnm", fnmAutoInstallResult?.output ?? "无结果")
+checkEqual(readTrimmedLines(execFnmArgsFile), ["install", "v24.24.0"], "自动选择 fnm 的安装参数正确")
+
+let fnmUninstallNodeResult = runPackageOperation(
+    "fnm 非默认非当前 Node 卸载执行成功",
+    PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v20.20.2", nodeManager: .fnm),
+    snapshot: fnmSnap
+)
+check(fnmUninstallNodeResult?.success == true, "fnm Node 卸载执行成功", fnmUninstallNodeResult?.output ?? "无结果")
+checkEqual(readTrimmedLines(execFnmArgsFile), ["uninstall", "v20.20.2"], "Node 卸载通过 fnm uninstall vX 执行")
+
+expectPackageError("fnm 卸载默认 Node 被拒绝", contains: "不能卸载") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v22.23.1", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+expectPackageError("fnm 卸载当前生效 Node 被拒绝", contains: "不能卸载") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v26.15.1", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+expectPackageError("fnm 安装已存在的 Node 版本被拒绝", contains: "已安装") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .nvm, name: "v26.15.1", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+expectPackageError("fnm 卸载未安装的 Node 版本被拒绝", contains: "尚未安装") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .uninstall, ecosystem: .nvm, name: "v19.0.0", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+expectPackageError("fnm 原地更新 Node 被拒绝", contains: "不支持原地更新") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .update, ecosystem: .nvm, name: "v26.15.1", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+let fnmArgsBeforeInjection = readTrimmedLines(execFnmArgsFile)
+expectPackageError("fnm 非法 Node 版本号被拒绝", contains: "不合法") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .nvm, name: "v26.15.1; touch /tmp/envsight-should-not-exist", nodeManager: .fnm), snapshot: fnmSnap, timeout: 20)
+}
+checkEqual(readTrimmedLines(execFnmArgsFile), fnmArgsBeforeInjection, "fnm 非法版本号不会触发命令执行")
+var brokenFnmSnap = fnmSnap
+brokenFnmSnap.fnm?.isInstalled = false
+expectPackageError("未安装 fnm 时拒绝 Node 操作", contains: "fnm") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .nvm, name: "v24.24.0", nodeManager: .fnm), snapshot: brokenFnmSnap, timeout: 20)
+}
+var missingFnmExecSnap = fnmSnap
+missingFnmExecSnap.fnm?.fnmExecutablePath = execDir.appendingPathComponent("no-such-fnm").path
+expectPackageError("缺少 fnm 可执行文件时拒绝 Node 操作", contains: "fnm") {
+    _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .nvm, name: "v24.24.0", nodeManager: .fnm), snapshot: missingFnmExecSnap, timeout: 20)
+}
+
 // 假目标 Node 与 npm
 let fakeTargetNodeRoot = execDir.appendingPathComponent("node-v26", isDirectory: true)
 let fakeTargetBin = fakeTargetNodeRoot.appendingPathComponent("bin", isDirectory: true)
@@ -1117,6 +1433,18 @@ let npmGlobal = NodeGlobalPackage(name: "npm", version: "11.0.0", binCommands: [
 let targetNode = NodeVersion(version: "v26.15.1", path: fakeTargetNodeRoot.path, binPath: fakeTargetBin.path, isDefault: true, isActive: true, globalPackages: [nrmGlobal, npmGlobal])
 var npmSnap = packageTestSnapshot()
 npmSnap.nvm = NVMInfo(isInstalled: true, nvmDir: execNvmDir.path, nvmScriptPath: execNvmScript.path, defaultVersion: "v26.15.1", versions: [targetNode])
+
+var fnmNpmSnap = packageTestSnapshot()
+fnmNpmSnap.fnm = FNMInfo(isInstalled: true, fnmDir: execFnmDir.path, fnmExecutablePath: fakeExecFnm.path, defaultVersion: "v26.15.1", versions: [targetNode])
+let fnmNpmInstallResult = runPackageOperation("fnm 环境下 npm 安装执行成功", PackageOperation(action: .install, ecosystem: .npm, name: "eslint", versionSelector: "latest", targetVersion: "9.0.0", targetNodeVersion: "v26.15.1"), snapshot: fnmNpmSnap)
+check(fnmNpmInstallResult?.success == true, "fnm 环境下 npm 安装执行成功", fnmNpmInstallResult?.output ?? "无输出")
+check((fnmNpmInstallResult?.output ?? "").contains("NPM_ARGS=install -g eslint@latest"), "fnm 环境下 npm 安装参数正确", fnmNpmInstallResult?.output ?? "")
+check((fnmNpmInstallResult?.output ?? "").contains("PATH_HEAD=\(fakeTargetBin.path)"), "fnm 环境下 npm PATH 首位为目标 Node bin", fnmNpmInstallResult?.output ?? "")
+let fnmNpmAutoUpdate = runPackageOperation("fnm 环境下 npm 更新自动跟随当前生效 Node", PackageOperation(action: .update, ecosystem: .npm, name: "nrm", versionSelector: "latest"), snapshot: fnmNpmSnap)
+check(fnmNpmAutoUpdate?.success == true, "fnm 环境下自动目标 Node 可用", fnmNpmAutoUpdate?.output ?? "无输出")
+let fnmNpmUninstallResult = runPackageOperation("fnm 环境下 npm 卸载执行成功", PackageOperation(action: .uninstall, ecosystem: .npm, name: "nrm", targetNodeVersion: "v26.15.1"), snapshot: fnmNpmSnap)
+check(fnmNpmUninstallResult?.success == true, "fnm 环境下 npm 卸载执行成功", fnmNpmUninstallResult?.output ?? "无输出")
+check((fnmNpmUninstallResult?.output ?? "").contains("NPM_ARGS=uninstall -g nrm"), "fnm 环境下 npm 卸载参数正确", fnmNpmUninstallResult?.output ?? "")
 
 let installNpmResult = runPackageOperation("npm 安装执行成功", PackageOperation(action: .install, ecosystem: .npm, name: "eslint", versionSelector: "latest", targetVersion: "9.0.0", targetNodeVersion: "v26.15.1"), snapshot: npmSnap)
 check(installNpmResult?.success == true, "npm 安装执行成功", installNpmResult?.output ?? "无输出")
