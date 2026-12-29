@@ -20,6 +20,7 @@ struct RootView: View {
             }
 
             toastLayer
+            nginxEditorLayer
             confirmLayer
         }
         .frame(minWidth: 1120, minHeight: 720)
@@ -27,6 +28,7 @@ struct RootView: View {
         .background(ESColor.canvas)
         .animation(.easeOut(duration: 0.16), value: state.toast?.id)
         .animation(.easeOut(duration: 0.16), value: state.pendingAction?.id)
+        .animation(.easeOut(duration: 0.16), value: state.nginxEditor?.id)
     }
 
     @ViewBuilder
@@ -62,6 +64,14 @@ struct RootView: View {
             .padding(.leading, ESLayout.sidebarWidth + 22)
             .transition(.opacity)
             .zIndex(10)
+        }
+    }
+
+    @ViewBuilder
+    private var nginxEditorLayer: some View {
+        if let editor = state.nginxEditor {
+            NginxEditorOverlay(context: editor, onCancel: { state.closeNginxEditor() })
+                .zIndex(15)
         }
     }
 

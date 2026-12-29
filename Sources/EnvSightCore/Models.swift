@@ -559,7 +559,7 @@ public struct MissingTool: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct ScanSnapshot: Codable, Sendable {
-    public static let currentSchemaVersion = 3
+    public static let currentSchemaVersion = 4
 
     public var schemaVersion: Int
     public var scannedAt: Date
@@ -583,6 +583,8 @@ public struct ScanSnapshot: Codable, Sendable {
     public var brewLibraryCount: Int
     public var customCommandCount: Int
     public var brewFormulae: [BrewFormulaRecord]
+    /// 检测到 Nginx 时的配置项目概况；未安装 Nginx 时为 nil。
+    public var nginx: NginxInfo?
 
     public init(
         schemaVersion: Int = ScanSnapshot.currentSchemaVersion,
@@ -606,7 +608,8 @@ public struct ScanSnapshot: Codable, Sendable {
         brewFormulaCount: Int,
         brewLibraryCount: Int,
         customCommandCount: Int,
-        brewFormulae: [BrewFormulaRecord] = []
+        brewFormulae: [BrewFormulaRecord] = [],
+        nginx: NginxInfo? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.scannedAt = scannedAt
@@ -630,6 +633,7 @@ public struct ScanSnapshot: Codable, Sendable {
         self.brewLibraryCount = brewLibraryCount
         self.customCommandCount = customCommandCount
         self.brewFormulae = brewFormulae
+        self.nginx = nginx
     }
 
     public var catalogTools: [ToolItem] { tools.filter(\.isCataloged) }

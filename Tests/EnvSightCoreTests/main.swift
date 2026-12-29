@@ -116,6 +116,25 @@ private func makeSampleSnapshot() -> ScanSnapshot {
     let service = ServiceInfo(name: "nginx", displayName: "Nginx", statusRaw: "started", isRunning: true, isRegistered: true, pid: 1414, user: "tester", plistPath: "/tmp/homebrew.mxcl.nginx.plist", command: "/opt/homebrew/bin/nginx", logPath: "/tmp/access.log", errorLogPath: "/tmp/error.log")
     let nvm = NVMInfo(isInstalled: true, nvmDir: "/Users/tester/.nvm", defaultVersion: "v22.23.1", versions: [NodeVersion(version: "v22.23.1", path: "/Users/tester/.nvm/versions/node/v22.23.1", binPath: "/Users/tester/.nvm/versions/node/v22.23.1/bin", isDefault: true, isActive: false)])
     let registry = NPMRegistryState(currentURL: "https://registry.npmmirror.com/", currentName: "npmmirror（淘宝）", currentPresetID: "npmmirror", npmrcPath: "/Users/tester/.npmrc", npmrcExists: true, nrmInstalled: false)
+    let nginxSample = NginxInfo(
+        binaryPath: "/opt/homebrew/bin/nginx",
+        configPath: "/opt/homebrew/etc/nginx/nginx.conf",
+        configExists: true,
+        isRunning: true,
+        projects: [
+            NginxProject(
+                id: "nginx.conf#10-14",
+                sourceFile: "/opt/homebrew/etc/nginx/nginx.conf",
+                startLine: 10,
+                endLine: 14,
+                serverNames: ["localhost"],
+                listenPorts: [8080],
+                hasSSL: false,
+                locations: [NginxLocation(path: "/", kind: .root, target: "/tmp/site", indexFile: "index.html")],
+                rawText: "server {\n    listen 8080;\n}"
+            )
+        ]
+    )
     return ScanSnapshot(
         scannedAt: Date(timeIntervalSince1970: 1_800_000_000),
         duration: 2.5,
@@ -147,7 +166,8 @@ private func makeSampleSnapshot() -> ScanSnapshot {
                 outdated: true,
                 latestVersion: "1.29.1"
             )
-        ]
+        ],
+        nginx: nginxSample
     )
 }
 
@@ -619,7 +639,9 @@ do {
         checkEqual(loaded.brewFormulae.first?.name, "nginx", "brewFormulae 名称往返")
         checkEqual(loaded.brewFormulae.first?.installedVersions, ["1.29.0"], "brewFormulae 版本往返")
         check(loaded.brewFormulae.first?.outdated == true && loaded.brewFormulae.first?.latestVersion == "1.29.1", "brewFormulae 可更新字段往返")
-        checkEqual(ScanSnapshot.currentSchemaVersion, 3, "schemaVersion 已升级到 3")
+        checkEqual(ScanSnapshot.currentSchemaVersion, 4, "schemaVersion 已升级到 4")
+        checkEqual(loaded.nginx?.projects.count, 1, "nginx 项目字段往返")
+        checkEqual(loaded.nginx?.projects.first?.browserURLString, "http://localhost:8080/", "nginx 项目 URL 往返")
         checkEqual(loaded.catalogTools.count, 1, "catalogTools 派生")
         checkEqual(loaded.runningServices.count, 1, "runningServices 派生")
         checkEqual(loaded.warningCount, 1, "warningCount 派生")
@@ -1206,6 +1228,883 @@ var missingBrewSnap = brewSnap
 missingBrewSnap.brewExecutablePath = brewExecRoot.appendingPathComponent("bin/missing-brew").path
 expectPackageError("brew 可执行文件缺失时拒绝操作", contains: "Homebrew") {
     _ = try PackageActionExecutor.execute(PackageOperation(action: .install, ecosystem: .brew, name: "redis"), snapshot: missingBrewSnap, timeout: 20)
+}
+
+// MARK: - 14. Nginx 项目解析
+
+suite("NginxConfigParser")
+let nginxConf = """
+# 默认站点
+http {
+    include mime.types;
+    server {
+        listen       80;
+        listen       [::]:80;
+        server_name  localhost;
+        location / {
+            root   html;
+            index  index.html index.htm;
+        }
+        location = /50x.html {
+            root   html;
+        }
+    }
+
+    server {
+        listen       81;
+        server_name  localhost;
+        location / {
+            root   /tmp/bpdp-ui/;
+            index  loginPage.html;
+        }
+        location /cmcc {
+            # proxy_pass  http://old;
+            proxy_pass  http://172.21.0.5:92/cmcc;
+            add_header X-Test "a;b{c}";
+        }
+        location /report-ui {
+            proxy_pass  http://localhost:81/;
+        }
+        location /alias {
+            alias  /tmp/alias/;
+        }
+    }
+
+    server {
+        listen       443 ssl;
+        server_name  example.com;
+        ssl_certificate     cert.pem;
+        ssl_certificate_key cert.key;
+        location / { proxy_pass http://127.0.0.1:9000; }
+    }
+
+    include servers/*;
+}
+"""
+let parsedProjects = NginxConfigParser.parseProjects(content: nginxConf, sourceFile: "/tmp/nginx.conf")
+checkEqual(parsedProjects.count, 3, "解析出 3 个 server 项目（忽略注释）")
+let firstProject = parsedProjects.first
+checkEqual(firstProject?.serverNames, ["localhost"], "server_name 解析")
+checkEqual(firstProject?.listenPorts, [80], "listen 80 与 [::]:80 去重")
+checkEqual(firstProject?.displayName, "localhost:80", "displayName 组合主机与端口")
+checkEqual(firstProject?.browserURLString, "http://localhost/", "80 端口 URL 省略端口")
+checkEqual(firstProject?.locations.map(\.path), ["/", "= /50x.html"], "location 路径列表")
+checkEqual(firstProject?.locations.first?.kind, .root, "location root 类型")
+checkEqual(firstProject?.locations.first?.target, "html", "location root 目标")
+checkEqual(firstProject?.locations.first?.indexFile, "index.html", "index 指令解析")
+checkEqual(firstProject?.startLine, 4, "第一个项目起始行号")
+checkEqual(firstProject?.endLine, 15, "第一个项目结束行号")
+let secondProject = parsedProjects[1]
+checkEqual(secondProject.listenPorts, [81], "第二个项目端口 81")
+checkEqual(secondProject.displayName, "localhost:81", "第二个项目 displayName")
+checkEqual(secondProject.browserURLString, "http://localhost:81/", "81 端口 URL")
+checkEqual(secondProject.startLine, 17, "第二个项目起始行号")
+checkEqual(secondProject.endLine, 35, "第二个项目结束行号")
+checkEqual(secondProject.locations.first(where: { $0.path == "/cmcc" })?.kind, .proxy, "proxy_pass 类型")
+checkEqual(secondProject.locations.first(where: { $0.path == "/cmcc" })?.target, "http://172.21.0.5:92/cmcc", "忽略注释中的旧 proxy_pass")
+checkEqual(secondProject.locations.first(where: { $0.path == "/report-ui" })?.target, "http://localhost:81/", "proxy_pass URL 保留")
+checkEqual(secondProject.locations.first(where: { $0.path == "/alias" })?.kind, .alias, "alias 类型")
+check(secondProject.rawText.hasPrefix("server {"), "rawText 去掉公共缩进")
+check(!secondProject.rawText.contains("    server {"), "rawText 首行无多余缩进")
+let thirdProject = parsedProjects[2]
+check(thirdProject.hasSSL, "ssl 识别")
+checkEqual(thirdProject.displayName, "example.com:443", "HTTPS displayName")
+checkEqual(thirdProject.browserURLString, "https://example.com/", "HTTPS URL 使用 server_name 且省略 443")
+checkEqual(thirdProject.locations.first?.kind, .proxy, "单行 location 解析")
+checkEqual(NginxConfigParser.parseListenPort("127.0.0.1:8080"), 8080, "listen IP:端口")
+checkEqual(NginxConfigParser.parseListenPort("[::1]:9443"), 9443, "listen IPv6:端口")
+checkEqual(NginxConfigParser.parseListenPort("localhost"), 80, "listen 主机名默认 80")
+check(NginxConfigParser.parseListenPort("99999") == nil, "listen 非法端口返回 nil")
+checkEqual(NginxConfigParser.parseProjects(content: "events {}\n", sourceFile: "/tmp/x.conf").count, 0, "无 http 块时返回空列表")
+
+// listen 建模与浏览器地址边界
+let dualListenConf = """
+http {
+    server {
+        listen 80;
+        listen 443 ssl;
+        server_name localhost;
+        location / { root /tmp/site; }
+    }
+    server {
+        listen 192.168.1.50:8080;
+        server_name _;
+        location / { proxy_pass http://127.0.0.1:9000; }
+    }
+    server {
+        listen unix:/tmp/app.sock;
+        server_name app.local;
+        location / { proxy_pass http://127.0.0.1:9001; }
+    }
+}
+"""
+let dualProjects = NginxConfigParser.parseProjects(content: dualListenConf, sourceFile: "/tmp/dual.conf")
+checkEqual(dualProjects.count, 3, "listen 边界测试解析出 3 个项目")
+checkEqual(dualProjects[0].browserURLString, "http://localhost/", "同时监听 80/443 ssl 时打开 http 地址而不是 https://host:80")
+checkEqual(dualProjects[0].listens.count, 2, "记录两条 listen 指令")
+checkEqual(dualProjects[0].listens.first(where: { $0.port == 443 })?.isSSL, true, "443 监听标记 ssl")
+checkEqual(dualProjects[1].browserURLString, "http://192.168.1.50:8080/", "显式绑定地址时使用该地址打开")
+check(dualProjects[2].browserURLString == nil, "仅 Unix socket 监听时无浏览器地址")
+checkEqual(dualProjects[2].portText, "Unix socket", "仅 Unix socket 时端口文案")
+checkEqual(NginxConfigParser.parseListen(["unix:/tmp/a.sock"])?.isUnix, true, "parseListen 识别 unix socket")
+checkEqual(NginxConfigParser.parseListen(["443", "ssl", "http2"])?.isSSL, true, "parseListen 识别 ssl 参数")
+checkEqual(NginxConfigParser.parseListen(["127.0.0.1:8080"])?.address, "127.0.0.1", "parseListen 记录绑定地址")
+
+// QUIC 监听不能被当作普通 HTTP 地址
+let quicConf = """
+http {
+    server {
+        listen 8443 quic;
+        listen 8443 ssl;
+        server_name localhost;
+        location / { root /tmp/quic; }
+    }
+    server {
+        listen 8443 quic;
+        server_name quiconly.local;
+        location / { root /tmp/quic-only; }
+    }
+}
+"""
+let quicProjects = NginxConfigParser.parseProjects(content: quicConf, sourceFile: "/tmp/quic.conf")
+checkEqual(quicProjects.count, 2, "QUIC 监听测试解析出 2 个项目")
+checkEqual(quicProjects[0].browserURLString, "https://localhost:8443/", "QUIC+SSL 同端口时打开 TCP SSL 地址")
+checkEqual(quicProjects[0].listens.first(where: { $0.isQUIC })?.isSSL, false, "quic 监听单独记录且不标为 ssl")
+check(quicProjects[1].browserURLString == nil, "仅 QUIC 监听时无浏览器地址")
+checkEqual(NginxConfigParser.parseListen(["8443", "quic"])?.isQUIC, true, "parseListen 识别 quic 参数")
+
+// 普通词中的反斜杠转义
+let escapedConf = """
+http {
+    server {
+        listen 8123;
+        server_name localhost;
+        location /path/my\\ site {
+            root /tmp/my\\ dir;
+        }
+        location /foo\\;bar {
+            alias /tmp/a\\{b\\};
+        }
+        location /hash\\#x {
+            root /tmp/\\#dir;
+        }
+    }
+}
+"""
+let escapedProjects = NginxConfigParser.parseProjects(content: escapedConf, sourceFile: "/tmp/escaped.conf")
+checkEqual(escapedProjects.count, 1, "含反斜杠转义的配置仍解析出 1 个完整项目")
+checkEqual(escapedProjects.first?.locations.map(\.path), ["/path/my site", "/foo;bar", "/hash#x"], "普通词转义的空格/分号/花括号/井号")
+checkEqual(escapedProjects.first?.locations.map(\.target), ["/tmp/my dir", "/tmp/a{b}", "/tmp/#dir"], "转义后的 root/alias 目标")
+
+suite("NginxConfigScanner")
+let nginxScanDir = makeTempDir("nginx-scan")
+defer { removeTempDir(nginxScanDir) }
+let mainConfURL = nginxScanDir.appendingPathComponent("nginx.conf")
+let serversDir = nginxScanDir.appendingPathComponent("servers")
+writeFile(mainConfURL, nginxConf)
+writeFile(serversDir.appendingPathComponent("extra.conf"), """
+server {
+    listen 3000;
+    server_name extra.local;
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+    }
+}
+""")
+let scanResult = NginxConfigScanner.projectScan(mainConfigPath: mainConfURL.path)
+checkEqual(scanResult.projects.count, 4, "主配置 + include servers/* 共 4 个项目")
+checkEqual(scanResult.projects.last?.listenPorts, [3000], "include 文件中的项目端口")
+checkEqual(scanResult.projects.last?.sourceFile, serversDir.appendingPathComponent("extra.conf").path, "include 项目 sourceFile")
+check(scanResult.error == nil, "projectScan 无错误", scanResult.error ?? "")
+checkEqual(NginxConfigScanner.expandInclude(pattern: "servers/*.conf", baseDir: nginxScanDir.path), [serversDir.appendingPathComponent("extra.conf").path], "include 通配符展开")
+checkEqual(NginxConfigScanner.expandInclude(pattern: "missing/*", baseDir: nginxScanDir.path), [], "include 目录不存在返回空")
+checkEqual(NginxConfigScanner.expandInclude(pattern: serversDir.appendingPathComponent("extra.conf").path, baseDir: "/tmp"), [serversDir.appendingPathComponent("extra.conf").path], "include 绝对路径")
+
+let fakeScanBin = nginxScanDir.appendingPathComponent("bin/nginx")
+writeExecutable(fakeScanBin, """
+#!/bin/sh
+if [ "$1" = "-V" ]; then
+  echo "configure arguments: --conf-path=\(mainConfURL.path) --pid-path=/tmp/nginx.pid" >&2
+  exit 0
+fi
+exit 0
+""")
+checkEqual(NginxConfigScanner.locateConfigPath(binaryPath: fakeScanBin.path), mainConfURL.path, "nginx -V 解析 --conf-path")
+let scanInfo = NginxConfigScanner.scan(binaryPath: fakeScanBin.path, isRunning: true)
+checkEqual(scanInfo?.projects.count, 4, "scan 返回 NginxInfo 与项目")
+checkEqual(scanInfo?.configPath, mainConfURL.path, "scan configPath")
+checkEqual(scanInfo?.isRunning, true, "scan isRunning")
+check(NginxConfigScanner.scan(binaryPath: "/nonexistent/nginx", isRunning: false) == nil, "未安装 nginx 时返回 nil")
+
+// 嵌套 include：相对路径一律以主配置所在目录为基准
+let nestedRoot = makeTempDir("nginx-nested")
+defer { removeTempDir(nestedRoot) }
+writeFile(nestedRoot.appendingPathComponent("nginx.conf"), """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    include sub/extra.conf;
+}
+""")
+writeFile(nestedRoot.appendingPathComponent("sub/extra.conf"), """
+include nested.conf;
+server {
+    listen 3101;
+    server_name extra.nested;
+    location / { proxy_pass http://127.0.0.1:3101; }
+}
+""")
+writeFile(nestedRoot.appendingPathComponent("nested.conf"), """
+server {
+    listen 3102;
+    server_name root.nested;
+    location / { proxy_pass http://127.0.0.1:3102; }
+}
+""")
+writeFile(nestedRoot.appendingPathComponent("sub/nested.conf"), """
+server {
+    listen 3199;
+    server_name wrong.nested;
+    location / { proxy_pass http://127.0.0.1:3199; }
+}
+""")
+let nestedScan = NginxConfigScanner.projectScan(mainConfigPath: nestedRoot.appendingPathComponent("nginx.conf").path)
+checkEqual(nestedScan.projects.count, 2, "嵌套 include 只加载主配置目录下的 nested.conf")
+checkEqual(Set(nestedScan.projects.flatMap(\.listenPorts)), Set([3101, 3102]), "嵌套 include 项目端口")
+check(!nestedScan.projects.contains(where: { $0.listenPorts.contains(3199) }), "不加载子目录里的同名 nested.conf")
+
+// 缺失/不可读的 include 进入 warnings
+let warnRoot = makeTempDir("nginx-warn")
+defer { removeTempDir(warnRoot) }
+writeFile(warnRoot.appendingPathComponent("nginx.conf"), """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    include missing.conf;
+    include unreadable.conf;
+    server { listen 3201; server_name ok.local; location / { root /tmp/ok; } }
+}
+""")
+let unreadableURL = warnRoot.appendingPathComponent("unreadable.conf")
+writeFile(unreadableURL, "server { listen 3202; }\n")
+try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadableURL.path)
+let warnScan = NginxConfigScanner.projectScan(mainConfigPath: warnRoot.appendingPathComponent("nginx.conf").path)
+try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableURL.path)
+checkEqual(warnScan.projects.count, 1, "不可读 include 不影响其它项目解析")
+check(warnScan.warnings.contains(where: { $0.contains("missing.conf") }), "缺失的 include 进入 warnings", warnScan.warnings.joined(separator: " | "))
+check(warnScan.warnings.contains(where: { $0.contains("unreadable.conf") }), "不可读的 include 进入 warnings", warnScan.warnings.joined(separator: " | "))
+
+// MARK: - 15. Nginx 草稿校验与渲染
+
+suite("NginxDraftValidator / Renderer")
+let validDraft = NginxServerDraft(port: 8088, serverName: "localhost", locations: [
+    NginxLocationDraft(path: "/", kind: .root, target: "/tmp/site", indexFile: "index.html"),
+    NginxLocationDraft(path: "/api", kind: .proxy, target: "http://127.0.0.1:9000", indexFile: "")
+])
+do {
+    try NginxDraftValidator.validate(validDraft)
+    check(true, "合法草稿通过校验")
+} catch {
+    check(false, "合法草稿通过校验", "\(error)")
+}
+let rendered = NginxConfigRenderer.render(validDraft)
+check(rendered.contains("listen       8088;"), "渲染 listen")
+check(rendered.contains("server_name  localhost;"), "渲染 server_name")
+check(rendered.contains("location / {"), "渲染 location /")
+check(rendered.contains("root   /tmp/site;"), "渲染 root")
+check(rendered.contains("index  index.html;"), "渲染 index")
+check(rendered.contains("location /api {"), "渲染 location /api")
+check(rendered.contains("proxy_pass  http://127.0.0.1:9000;"), "渲染 proxy_pass")
+check(!rendered.contains("index  ;"), "proxy location 不渲染 index")
+let spaceTarget = NginxConfigRenderer.render(NginxServerDraft(port: 8088, serverName: "localhost", locations: [NginxLocationDraft(path: "/", kind: .root, target: "/tmp/my site", indexFile: "")]))
+check(spaceTarget.contains("root   \"/tmp/my site\";"), "含空格路径自动加引号")
+
+func expectInvalidDraft(_ name: String, _ draft: NginxServerDraft) {
+    do {
+        try NginxDraftValidator.validate(draft)
+        check(false, name)
+    } catch {
+        check(true, name)
+    }
+}
+expectInvalidDraft("拒绝端口 0", NginxServerDraft(port: 0, serverName: "localhost", locations: [NginxLocationDraft(path: "/", target: "/tmp")]))
+expectInvalidDraft("拒绝端口 70000", NginxServerDraft(port: 70000, serverName: "localhost", locations: [NginxLocationDraft(path: "/", target: "/tmp")]))
+expectInvalidDraft("拒绝空 server_name", NginxServerDraft(port: 8080, serverName: "  ", locations: [NginxLocationDraft(path: "/", target: "/tmp")]))
+expectInvalidDraft("拒绝非法 server_name", NginxServerDraft(port: 8080, serverName: "local host;", locations: [NginxLocationDraft(path: "/", target: "/tmp")]))
+expectInvalidDraft("拒绝不以 / 开头的 location", NginxServerDraft(port: 8080, serverName: "localhost", locations: [NginxLocationDraft(path: "api", target: "/tmp")]))
+expectInvalidDraft("拒绝含分号的 location", NginxServerDraft(port: 8080, serverName: "localhost", locations: [NginxLocationDraft(path: "/; rm", target: "/tmp")]))
+expectInvalidDraft("拒绝空目标", NginxServerDraft(port: 8080, serverName: "localhost", locations: [NginxLocationDraft(path: "/", target: " ")]))
+expectInvalidDraft("拒绝非 http 的 proxy_pass", NginxServerDraft(port: 8080, serverName: "localhost", locations: [NginxLocationDraft(path: "/api", kind: .proxy, target: "ftp://x")]))
+expectInvalidDraft("拒绝重复 location 路径", NginxServerDraft(port: 8080, serverName: "localhost", locations: [NginxLocationDraft(path: "/", target: "/a"), NginxLocationDraft(path: "/", target: "/b")]))
+expectInvalidDraft("拒绝空 location 列表", NginxServerDraft(port: 8080, serverName: "localhost", locations: []))
+
+func expectInvalidBlock(_ name: String, _ text: String) {
+    do {
+        try NginxConfigManager.validateServerBlock(text)
+        check(false, name)
+    } catch {
+        check(true, name)
+    }
+}
+do {
+    try NginxConfigManager.validateServerBlock(rendered)
+    check(true, "渲染出的 server 块通过校验")
+} catch {
+    check(false, "渲染出的 server 块通过校验", "\(error)")
+}
+expectInvalidBlock("拒绝不完整的花括号", "server { listen 80;")
+expectInvalidBlock("拒绝非 server 块", "location / { root html; }")
+expectInvalidBlock("拒绝两个 server 块", rendered + "\n" + rendered)
+expectInvalidBlock("拒绝空文本", "   \n  ")
+expectInvalidBlock("拒绝非法 listen 端口", "server { listen 99999; server_name localhost; }")
+
+// MARK: - 16. Nginx 配置增删改
+
+suite("NginxConfigManager")
+let nginxWorkDir = makeTempDir("nginx-apply")
+defer { removeTempDir(nginxWorkDir) }
+let applyMainURL = nginxWorkDir.appendingPathComponent("nginx.conf")
+let originalConfig = """
+worker_processes 1;
+events { worker_connections 1024; }
+http {
+    server {
+        listen       81;
+        server_name  localhost;
+        location / {
+            root   /tmp/site-a;
+            index  index.html;
+        }
+    }
+}
+"""
+writeFile(applyMainURL, originalConfig)
+let fakeApplyNginx = nginxWorkDir.appendingPathComponent("bin/nginx")
+writeExecutable(fakeApplyNginx, """
+#!/bin/sh
+if [ "$1" = "-s" ]; then
+  exit 0
+fi
+if [ "$1" = "-t" ]; then
+  target="$3"
+  if grep -q "INVALID_MARKER" "$target" 2>/dev/null; then
+    echo "nginx: [emerg] unknown directive INVALID_MARKER" >&2
+    exit 1
+  fi
+  exit 0
+fi
+exit 0
+""")
+let backupURL = applyMainURL.deletingLastPathComponent().appendingPathComponent("nginx.conf.envsight.bak")
+let addDraft = NginxServerDraft(port: 8090, serverName: "localhost", locations: [
+    NginxLocationDraft(path: "/", kind: .root, target: "/tmp/site-b", indexFile: "index.html")
+])
+let addOp = NginxConfigOperation.add(draft: addDraft, configPath: applyMainURL.path)
+check(addOp.confirmMessage.contains("nginx -t") && addOp.confirmMessage.contains("envsight.bak"), "确认说明包含校验与备份说明")
+check(!addOp.isDestructive, "新增操作不是破坏性操作")
+
+do {
+    let addResult = try NginxConfigManager.apply(addOp, nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+    check(addResult.reloaded, "新增项目后重载成功")
+    check(addResult.reloadNote == nil, "重载成功无附加提示")
+    check(FileManager.default.fileExists(atPath: backupURL.path), "新增前生成 .envsight.bak 备份")
+    let backupContent = (try? String(contentsOf: backupURL, encoding: .utf8)) ?? ""
+    checkEqual(backupContent, originalConfig, "备份内容为修改前原文")
+    let afterAdd = try String(contentsOf: applyMainURL, encoding: .utf8)
+    check(afterAdd.contains("listen       8090;"), "新增的 server 写入配置")
+    check(afterAdd.contains("root   /tmp/site-b;"), "新增 location 写入配置")
+    check(afterAdd.contains("    server {"), "新增的 server 保持缩进")
+    checkEqual(afterAdd.filter { $0 == "{" }.count, afterAdd.filter { $0 == "}" }.count, "新增后花括号仍成对")
+    let projectsAfterAdd = NginxConfigParser.parseProjects(content: afterAdd, sourceFile: applyMainURL.path)
+    checkEqual(projectsAfterAdd.count, 2, "写入后解析出 2 个项目")
+    checkEqual(projectsAfterAdd.last?.listenPorts, [8090], "新项目端口")
+    check(!FileManager.default.fileExists(atPath: applyMainURL.path + ".envsight-test"), "临时校验文件已清理")
+} catch {
+    check(false, "新增项目执行失败", "\(error)")
+}
+
+var secondAfterAdd: NginxProject?
+do {
+    let content = try String(contentsOf: applyMainURL, encoding: .utf8)
+    secondAfterAdd = NginxConfigParser.parseProjects(content: content, sourceFile: applyMainURL.path).last
+} catch {
+    check(false, "读取新增后的配置失败", "\(error)")
+}
+
+if let secondAfterAdd {
+    do {
+        let updatedBlock = """
+        server {
+            listen       8091;
+            server_name  localhost;
+            location / {
+                root   /tmp/site-b2;
+                index  index.html;
+            }
+        }
+        """
+        let updateResult = try NginxConfigManager.apply(.update(project: secondAfterAdd, newBlockText: updatedBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+        check(updateResult.reloaded, "修改项目后重载成功")
+        let afterUpdate = try String(contentsOf: applyMainURL, encoding: .utf8)
+        check(afterUpdate.contains("listen       8091;"), "修改后的端口写入")
+        check(!afterUpdate.contains("listen       8090;"), "旧端口被替换")
+        check(afterUpdate.contains("root   /tmp/site-b2;"), "修改后的 root 写入")
+        check(afterUpdate.contains("listen       81;"), "修改时其他项目保持不变")
+        checkEqual(afterUpdate.filter { $0 == "{" }.count, afterUpdate.filter { $0 == "}" }.count, "修改后花括号仍成对")
+    } catch {
+        check(false, "修改项目执行失败", "\(error)")
+    }
+}
+
+if let secondAfterAdd {
+    do {
+        _ = try NginxConfigManager.apply(.update(project: secondAfterAdd, newBlockText: "server { listen 80;"), nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+        check(false, "非法配置块应被拒绝")
+    } catch {
+        check(true, "非法配置块在写入前被拒绝")
+    }
+}
+
+var updatedProject: NginxProject?
+do {
+    let content = try String(contentsOf: applyMainURL, encoding: .utf8)
+    updatedProject = NginxConfigParser.parseProjects(content: content, sourceFile: applyMainURL.path).last
+} catch {
+    check(false, "读取修改后的配置失败", "\(error)")
+}
+
+if let updatedProject {
+    let badBlock = """
+    server {
+        listen 8092;
+        server_name localhost;
+        location / {
+            INVALID_MARKER;
+        }
+    }
+    """
+    let beforeBad = (try? String(contentsOf: applyMainURL, encoding: .utf8)) ?? ""
+    do {
+        _ = try NginxConfigManager.apply(.update(project: updatedProject, newBlockText: badBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+        check(false, "nginx -t 失败时应抛错")
+    } catch let error as NginxConfigError {
+        check(error.errorDescription?.contains("nginx -t") == true, "nginx -t 失败错误信息可读")
+    } catch {
+        check(false, "nginx -t 失败抛出 NginxConfigError", "\(error)")
+    }
+    let afterBad = (try? String(contentsOf: applyMainURL, encoding: .utf8)) ?? ""
+    checkEqual(afterBad, beforeBad, "nginx -t 失败时不改动原配置")
+}
+
+if let updatedProject {
+    let externallyModified = ((try? String(contentsOf: applyMainURL, encoding: .utf8)) ?? "")
+        .replacingOccurrences(of: "/tmp/site-b2", with: "/tmp/site-changed")
+    writeFile(applyMainURL, externallyModified)
+    do {
+        _ = try NginxConfigManager.apply(.delete(project: updatedProject), nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+        check(false, "配置被外部修改后应提示重新扫描")
+    } catch let error as NginxConfigError {
+        check(error.errorDescription?.contains("重新扫描") == true, "外部修改后提示重新扫描")
+    } catch {
+        check(false, "外部修改抛出 NginxConfigError", "\(error)")
+    }
+    writeFile(applyMainURL, ((try? String(contentsOf: applyMainURL, encoding: .utf8)) ?? "").replacingOccurrences(of: "/tmp/site-changed", with: "/tmp/site-b2"))
+}
+
+if let updatedProject {
+    do {
+        let deleteOp = NginxConfigOperation.delete(project: updatedProject)
+        check(deleteOp.isDestructive, "删除操作标记为破坏性")
+        check(deleteOp.confirmMessage.contains("删除"), "删除确认说明包含删除描述")
+        let deleteResult = try NginxConfigManager.apply(deleteOp, nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+        check(deleteResult.reloaded, "删除项目后重载成功")
+        let afterDelete = try String(contentsOf: applyMainURL, encoding: .utf8)
+        check(!afterDelete.contains("8091"), "删除后项目配置消失")
+        check(afterDelete.contains("listen       81;"), "删除后其他项目保留")
+        checkEqual(afterDelete.filter { $0 == "{" }.count, afterDelete.filter { $0 == "}" }.count, "删除后花括号仍成对")
+        let projectsAfterDelete = NginxConfigParser.parseProjects(content: afterDelete, sourceFile: applyMainURL.path)
+        checkEqual(projectsAfterDelete.count, 1, "删除后解析出 1 个项目")
+    } catch {
+        check(false, "删除项目执行失败", "\(error)")
+    }
+}
+
+do {
+    let failReloadNginx = nginxWorkDir.appendingPathComponent("bin/nginx-reload-fail")
+    writeExecutable(failReloadNginx, """
+    #!/bin/sh
+    if [ "$1" = "-s" ]; then
+      echo "nginx: [error] reload failed" >&2
+      exit 1
+    fi
+    exit 0
+    """)
+    let addDraft2 = NginxServerDraft(port: 8093, serverName: "localhost", locations: [NginxLocationDraft(path: "/", kind: .root, target: "/tmp/site-c", indexFile: "")])
+    let result = try NginxConfigManager.apply(.add(draft: addDraft2, configPath: applyMainURL.path), nginxBinary: failReloadNginx.path, mainConfigPath: applyMainURL.path, isRunning: true)
+    check(!result.reloaded, "重载失败时 reloaded 为 false")
+    check(result.reloadNote?.contains("重启 Nginx") == true, "重载失败时给出重启提示")
+    let content = try String(contentsOf: applyMainURL, encoding: .utf8)
+    check(content.contains("listen       8093;"), "重载失败时配置仍已保存")
+} catch {
+    check(false, "重载失败场景不应抛错", "\(error)")
+}
+
+do {
+    let content = try String(contentsOf: applyMainURL, encoding: .utf8)
+    if let lastProject = NginxConfigParser.parseProjects(content: content, sourceFile: applyMainURL.path).last {
+        let result = try NginxConfigManager.apply(.delete(project: lastProject), nginxBinary: fakeApplyNginx.path, mainConfigPath: applyMainURL.path, isRunning: false)
+        check(!result.reloaded, "服务未运行时不执行重载")
+        check(result.reloadNote?.contains("未运行") == true, "服务未运行时提示下次启动生效")
+    } else {
+        check(false, "应能解析到待删除项目")
+    }
+} catch {
+    check(false, "服务未运行场景不应抛错", "\(error)")
+}
+
+do {
+    let addDraft3 = NginxServerDraft(port: 8094, serverName: "localhost", locations: [NginxLocationDraft(path: "/", kind: .root, target: "/tmp/site-d", indexFile: "")])
+    _ = try NginxConfigManager.apply(.add(draft: addDraft3, configPath: applyMainURL.path), nginxBinary: "/nonexistent/nginx", mainConfigPath: applyMainURL.path, isRunning: true)
+    check(false, "nginx 可执行文件缺失时应拒绝写入")
+} catch {
+    check(true, "nginx 可执行文件缺失时拒绝写入")
+}
+
+// MARK: - 17. Nginx 回归：同行多块、符号链接、子配置回滚、临时文件
+
+suite("NginxConfigManager 回归")
+let inlineURL = makeTempDir("nginx-inline").appendingPathComponent("inline.conf")
+let inlineConfig = "worker_processes 1;\nevents { worker_connections 64; }\nhttp { server { listen 8201; server_name a.local; location / { root /tmp/a; } } server { listen 8202; server_name b.local; location / { root /tmp/b; } } include extra.conf; }\n"
+writeFile(inlineURL, inlineConfig)
+let inlineProjects = NginxConfigParser.parseProjects(content: inlineConfig, sourceFile: inlineURL.path)
+checkEqual(inlineProjects.count, 2, "同行两个 server 块都解析出来")
+check(inlineProjects[0].id != inlineProjects[1].id, "同行多个 server 块 id 唯一")
+check(inlineProjects[0].startOffset != inlineProjects[1].startOffset, "同行多个 server 块偏移不同")
+do {
+    _ = try NginxConfigManager.apply(.delete(project: inlineProjects[0]), nginxBinary: fakeApplyNginx.path, mainConfigPath: inlineURL.path, isRunning: false)
+    let afterDelete = (try? String(contentsOf: inlineURL, encoding: .utf8)) ?? ""
+    check(!afterDelete.contains("listen 8201"), "删除同行第一个 server 块")
+    check(afterDelete.contains("listen 8202"), "同行第二个 server 块不受影响")
+    check(afterDelete.contains("include extra.conf;"), "同行的 include 不被误删")
+    let remaining = NginxConfigParser.parseProjects(content: afterDelete, sourceFile: inlineURL.path)
+    checkEqual(remaining.count, 1, "删除后剩余 1 个项目")
+    if let last = remaining.first {
+        let newBlock = """
+        server {
+            listen 8203;
+            server_name b2.local;
+            location / {
+                root /tmp/b2;
+            }
+        }
+        """
+        _ = try NginxConfigManager.apply(.update(project: last, newBlockText: newBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: inlineURL.path, isRunning: false)
+        let afterUpdate = (try? String(contentsOf: inlineURL, encoding: .utf8)) ?? ""
+        check(afterUpdate.contains("listen 8203"), "编辑同行 server 块写入新内容")
+        check(!afterUpdate.contains("listen 8202"), "编辑同行 server 块移除旧内容")
+        check(afterUpdate.contains("include extra.conf;"), "编辑同行 server 块不破坏后续 include")
+        let reparsed = NginxConfigParser.parseProjects(content: afterUpdate, sourceFile: inlineURL.path)
+        checkEqual(reparsed.count, 1, "同行编辑后可重新解析 1 个项目")
+        checkEqual(reparsed.first?.listenPorts, [8203], "同行编辑后端口")
+    } else {
+        check(false, "同行删除后应剩余一个项目")
+    }
+} catch {
+    check(false, "同行多 server 块删除/编辑失败", "\(error)")
+}
+removeTempDir(inlineURL.deletingLastPathComponent())
+
+let symlinkRoot = makeTempDir("nginx-symlink")
+defer { removeTempDir(symlinkRoot) }
+let symlinkMain = symlinkRoot.appendingPathComponent("nginx.conf")
+writeFile(symlinkMain, """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    include enabled/*.conf;
+}
+""")
+let availableDir = symlinkRoot.appendingPathComponent("available")
+let enabledDir = symlinkRoot.appendingPathComponent("enabled")
+let realSite = availableDir.appendingPathComponent("site.conf")
+let originalSiteContent = """
+server {
+    listen 8301;
+    server_name symlink.local;
+    location / {
+        root /tmp/symlink-a;
+    }
+}
+"""
+writeFile(realSite, originalSiteContent)
+try? FileManager.default.createDirectory(at: enabledDir, withIntermediateDirectories: true)
+let linkSite = enabledDir.appendingPathComponent("site.conf")
+try? FileManager.default.createSymbolicLink(atPath: linkSite.path, withDestinationPath: "../available/site.conf")
+let symlinkScan = NginxConfigScanner.projectScan(mainConfigPath: symlinkMain.path)
+checkEqual(symlinkScan.projects.count, 1, "符号链接 include 项目可扫描")
+if let symProject = symlinkScan.projects.first {
+    checkEqual(symProject.sourceFile, linkSite.path, "符号链接项目 sourceFile 为 include 路径")
+    do {
+        let newBlock = """
+        server {
+            listen 8302;
+            server_name symlink.local;
+            location / {
+                root /tmp/symlink-b;
+            }
+        }
+        """
+        let result = try NginxConfigManager.apply(.update(project: symProject, newBlockText: newBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: symlinkMain.path, isRunning: false)
+        checkEqual(URL(fileURLWithPath: result.touchedFile).resolvingSymlinksInPath().path, URL(fileURLWithPath: realSite.path).resolvingSymlinksInPath().path, "符号链接编辑写入真实目标文件")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: linkSite.path)) != nil, "编辑后符号链接本身保留")
+        let realContent = (try? String(contentsOf: realSite, encoding: .utf8)) ?? ""
+        let linkContent = (try? String(contentsOf: linkSite, encoding: .utf8)) ?? ""
+        check(realContent.contains("listen 8302"), "真实目标文件已更新")
+        checkEqual(linkContent, realContent, "通过符号链接读取到新内容")
+        let realBackup = availableDir.appendingPathComponent("site.conf.envsight.bak")
+        checkEqual((try? String(contentsOf: realBackup, encoding: .utf8)) ?? "", originalSiteContent, "备份写在真实目标同目录")
+        check(!FileManager.default.fileExists(atPath: enabledDir.appendingPathComponent("site.conf.envsight.bak").path), "不在符号链接目录生成备份")
+    } catch {
+        check(false, "符号链接项目编辑失败", "\(error)")
+    }
+
+    let failSubBin = symlinkRoot.appendingPathComponent("bin/nginx-fail-sub")
+    writeExecutable(failSubBin, """
+    #!/bin/sh
+    if [ "$1" = "-t" ]; then
+      if grep -q "INVALID_MARKER" "\(realSite.path)" 2>/dev/null; then
+        echo "nginx: [emerg] unknown directive INVALID_MARKER" >&2
+        exit 1
+      fi
+      exit 0
+    fi
+    exit 0
+    """)
+    let symlinkScan2 = NginxConfigScanner.projectScan(mainConfigPath: symlinkMain.path)
+    if let symProject2 = symlinkScan2.projects.first {
+        let beforeFail = (try? String(contentsOf: realSite, encoding: .utf8)) ?? ""
+        let badBlock = """
+        server {
+            listen 8303;
+            server_name symlink.local;
+            location / {
+                INVALID_MARKER;
+            }
+        }
+        """
+        do {
+            _ = try NginxConfigManager.apply(.update(project: symProject2, newBlockText: badBlock), nginxBinary: failSubBin.path, mainConfigPath: symlinkMain.path, isRunning: false)
+            check(false, "子配置 nginx -t 失败应抛错")
+        } catch let error as NginxConfigError {
+            let message = error.errorDescription ?? ""
+            check(message.contains("已自动恢复原配置"), "子配置校验失败提示已恢复并复检", message)
+        } catch {
+            check(false, "子配置校验失败抛出 NginxConfigError", "\(error)")
+        }
+        let afterFail = (try? String(contentsOf: realSite, encoding: .utf8)) ?? ""
+        checkEqual(afterFail, beforeFail, "子配置校验失败后真实目标恢复原内容")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: linkSite.path)) != nil, "校验失败恢复后符号链接仍保留")
+    } else {
+        check(false, "符号链接项目更新后应仍能扫描到")
+    }
+} else {
+    check(false, "应能扫描到符号链接 include 项目")
+}
+
+// 子配置校验失败且恢复写入也失败时，必须明确报告文件可能仍处于修改状态与备份路径
+let rollbackRoot = makeTempDir("nginx-rollback-fail")
+defer { removeTempDir(rollbackRoot) }
+let rollbackMain = rollbackRoot.appendingPathComponent("nginx.conf")
+writeFile(rollbackMain, """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    include sites/*.conf;
+}
+""")
+let rollbackSites = rollbackRoot.appendingPathComponent("sites")
+let rollbackSite = rollbackSites.appendingPathComponent("site.conf")
+writeFile(rollbackSite, "server {\n    listen 8501;\n    server_name r.local;\n    location / {\n        root /tmp/r1;\n    }\n}\n")
+let lockBin = rollbackRoot.appendingPathComponent("bin/nginx-lock")
+writeExecutable(lockBin, """
+#!/bin/sh
+if [ "$1" = "-t" ]; then
+  chmod 500 "\(rollbackSites.path)"
+  chmod 400 "\(rollbackSite.path)"
+  echo "nginx: [emerg] forced failure" >&2
+  exit 1
+fi
+exit 0
+""")
+let rollbackScan = NginxConfigScanner.projectScan(mainConfigPath: rollbackMain.path)
+if let rollbackProject = rollbackScan.projects.first {
+    let newBlock = """
+    server {
+        listen 8502;
+        server_name r.local;
+        location / {
+            root /tmp/r2;
+        }
+    }
+    """
+    do {
+        _ = try NginxConfigManager.apply(.update(project: rollbackProject, newBlockText: newBlock), nginxBinary: lockBin.path, mainConfigPath: rollbackMain.path, isRunning: false)
+        check(false, "恢复写入失败时应抛出 rollbackFailed")
+    } catch let error as NginxConfigError {
+        let message = error.errorDescription ?? ""
+        check(message.contains("自动恢复原配置失败"), "恢复失败错误信息说明恢复失败", message)
+        check(message.contains("可能仍处于修改状态"), "恢复失败错误信息提示文件仍处于修改状态", message)
+        check(message.contains("site.conf.envsight.bak"), "恢复失败错误信息给出备份路径", message)
+    } catch {
+        check(false, "恢复失败抛出 NginxConfigError", "\(error)")
+    }
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rollbackSites.path)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rollbackSite.path)
+} else {
+    check(false, "应能扫描到回滚失败测试项目")
+}
+
+let sentinelDir = makeTempDir("nginx-tempfile")
+defer { removeTempDir(sentinelDir) }
+let sentinelMain = sentinelDir.appendingPathComponent("nginx.conf")
+writeFile(sentinelMain, "worker_processes 1;\nevents { worker_connections 64; }\nhttp {\n    server { listen 8401; server_name old.local; location / { root /tmp/old; } }\n}\n")
+let fixedTemp = sentinelDir.appendingPathComponent("nginx.conf.envsight-test")
+writeFile(fixedTemp, "KEEP_ME")
+do {
+    let draft = NginxServerDraft(port: 8402, serverName: "new.local", locations: [NginxLocationDraft(path: "/", kind: .root, target: "/tmp/new", indexFile: "")])
+    _ = try NginxConfigManager.apply(.add(draft: draft, configPath: sentinelMain.path), nginxBinary: fakeApplyNginx.path, mainConfigPath: sentinelMain.path, isRunning: false)
+    let sentinelContent = (try? String(contentsOf: fixedTemp, encoding: .utf8)) ?? ""
+    checkEqual(sentinelContent, "KEEP_ME", "固定旧名临时文件不被覆盖或删除")
+    let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: sentinelDir.path))?.filter { $0.contains(".envsight-test-") } ?? []
+    checkEqual(leftovers, [], "本次临时校验文件已清理")
+} catch {
+    check(false, "临时校验文件回归场景失败", "\(error)")
+}
+
+// 缩进回归：相对缩进 rawText 与原样连续保存字节不变
+let indentRoot = makeTempDir("nginx-indent")
+defer { removeTempDir(indentRoot) }
+let indentURL = indentRoot.appendingPathComponent("nginx.conf")
+let indentConfig = """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    server {
+        listen       8701;
+        server_name  localhost;
+        location / {
+            root   /tmp/indent-a;
+            index  index.html;
+        }
+    }
+}
+"""
+writeFile(indentURL, indentConfig)
+let indentProjects = NginxConfigParser.parseProjects(content: indentConfig, sourceFile: indentURL.path)
+checkEqual(indentProjects.count, 1, "缩进回归测试解析出 1 个项目")
+if let indentProject = indentProjects.first {
+    checkEqual(indentProject.rawText, "server {\n    listen       8701;\n    server_name  localhost;\n    location / {\n        root   /tmp/indent-a;\n        index  index.html;\n    }\n}", "rawText 为相对缩进而非原配置绝对缩进")
+    do {
+        _ = try NginxConfigManager.apply(.update(project: indentProject, newBlockText: indentProject.rawText), nginxBinary: fakeApplyNginx.path, mainConfigPath: indentURL.path, isRunning: false)
+        let afterFirst = (try? String(contentsOf: indentURL, encoding: .utf8)) ?? ""
+        checkEqual(afterFirst, indentConfig, "原样保存一次文件字节不变")
+        _ = try NginxConfigManager.apply(.update(project: indentProject, newBlockText: indentProject.rawText), nginxBinary: fakeApplyNginx.path, mainConfigPath: indentURL.path, isRunning: false)
+        let afterSecond = (try? String(contentsOf: indentURL, encoding: .utf8)) ?? ""
+        checkEqual(afterSecond, indentConfig, "原样连续保存两次文件字节不变")
+    } catch {
+        check(false, "原样连续保存失败", "\(error)")
+    }
+} else {
+    check(false, "应能解析缩进回归项目")
+}
+
+// 链接目录 + 相对 ../ 目标的符号链接解析
+let dirLinkRoot = makeTempDir("nginx-dir-symlink")
+defer { removeTempDir(dirLinkRoot) }
+writeFile(dirLinkRoot.appendingPathComponent("nginx.conf"), """
+worker_processes 1;
+events { worker_connections 64; }
+http {
+    include enabled/*.conf;
+}
+""")
+let actualEnabled = dirLinkRoot.appendingPathComponent("actual/enabled")
+let actualAvailable = dirLinkRoot.appendingPathComponent("actual/available")
+try? FileManager.default.createDirectory(at: actualEnabled, withIntermediateDirectories: true)
+try? FileManager.default.createDirectory(at: actualAvailable, withIntermediateDirectories: true)
+let dirLinkRealSite = actualAvailable.appendingPathComponent("site.conf")
+let dirLinkOriginal = "server {\n    listen 8711;\n    server_name dirlink.local;\n    location / {\n        root /tmp/dirlink-a;\n    }\n}\n"
+writeFile(dirLinkRealSite, dirLinkOriginal)
+let dirLinkFile = actualEnabled.appendingPathComponent("site.conf")
+try? FileManager.default.createSymbolicLink(atPath: dirLinkFile.path, withDestinationPath: "../available/site.conf")
+let dirLinkDecoy = dirLinkRoot.appendingPathComponent("available/site.conf")
+let decoyContent = "server {\n    listen 8799;\n    server_name decoy.local;\n    location / {\n        root /tmp/decoy;\n    }\n}\n"
+writeFile(dirLinkDecoy, decoyContent)
+let dirLinkEnabled = dirLinkRoot.appendingPathComponent("enabled")
+try? FileManager.default.createSymbolicLink(atPath: dirLinkEnabled.path, withDestinationPath: "actual/enabled")
+let dirLinkScan = NginxConfigScanner.projectScan(mainConfigPath: dirLinkRoot.appendingPathComponent("nginx.conf").path)
+checkEqual(dirLinkScan.projects.count, 1, "链接目录中的符号链接项目可扫描")
+if let dirLinkProject = dirLinkScan.projects.first {
+    checkEqual(dirLinkProject.listenPorts, [8711], "扫描读取真实配置")
+    do {
+        let newBlock = "server {\n    listen 8712;\n    server_name dirlink.local;\n    location / {\n        root /tmp/dirlink-b;\n    }\n}\n"
+        let result = try NginxConfigManager.apply(.update(project: dirLinkProject, newBlockText: newBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: dirLinkRoot.appendingPathComponent("nginx.conf").path, isRunning: false)
+        let expectedReal = URL(fileURLWithPath: dirLinkRealSite.path).resolvingSymlinksInPath().standardizedFileURL.path
+        let actualTouched = URL(fileURLWithPath: result.touchedFile).resolvingSymlinksInPath().standardizedFileURL.path
+        checkEqual(actualTouched, expectedReal, "链接目录 + 相对 .. 解析到真实目标")
+        let realAfter = (try? String(contentsOf: dirLinkRealSite, encoding: .utf8)) ?? ""
+        check(realAfter.contains("listen 8712"), "真实目标文件已更新")
+        let decoyAfter = (try? String(contentsOf: dirLinkDecoy, encoding: .utf8)) ?? ""
+        checkEqual(decoyAfter, decoyContent, "词法拼接的诱饵文件未被改动")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: dirLinkEnabled.path)) != nil, "父目录符号链接保留")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: dirLinkFile.path)) != nil, "文件符号链接保留")
+        check(FileManager.default.fileExists(atPath: actualAvailable.appendingPathComponent("site.conf.envsight.bak").path), "备份写在真实目标目录")
+    } catch {
+        check(false, "链接目录符号链接编辑失败", "\(error)")
+    }
+} else {
+    check(false, "应扫描到链接目录中的项目")
+}
+
+// 单行/压缩 http 块的新增、编辑、删除
+let singleRoot = makeTempDir("nginx-singleline")
+defer { removeTempDir(singleRoot) }
+let singleURL = singleRoot.appendingPathComponent("nginx.conf")
+let singleConfig = "worker_processes 1;\nevents { worker_connections 64; }\nhttp { server { listen 8611; server_name single.local; location / { root /tmp/single-a; } } include extra.conf; }\n"
+writeFile(singleURL, singleConfig)
+writeFile(singleRoot.appendingPathComponent("extra.conf"), "# extra\n")
+let singleProjects = NginxConfigParser.parseProjects(content: singleConfig, sourceFile: singleURL.path)
+checkEqual(singleProjects.count, 1, "单行 http 配置解析出 1 个项目")
+do {
+    let draft = NginxServerDraft(port: 8612, serverName: "single.local", locations: [NginxLocationDraft(path: "/", kind: .root, target: "/tmp/single-b", indexFile: "index.html")])
+    _ = try NginxConfigManager.apply(.add(draft: draft, configPath: singleURL.path), nginxBinary: fakeApplyNginx.path, mainConfigPath: singleURL.path, isRunning: false)
+    let afterAdd = (try? String(contentsOf: singleURL, encoding: .utf8)) ?? ""
+    let addedProjects = NginxConfigParser.parseProjects(content: afterAdd, sourceFile: singleURL.path)
+    checkEqual(addedProjects.count, 2, "单行 http 新增项目后解析出 2 个项目")
+    checkEqual(Set(addedProjects.flatMap(\.listenPorts)), Set([8611, 8612]), "单行 http 新增项目端口")
+    check(afterAdd.contains("http { server { listen 8611;"), "单行 http 原有内容保留在同一行开头")
+    check(afterAdd.contains("include extra.conf;"), "单行 http 同行 include 保留")
+    if let added = addedProjects.first(where: { $0.listenPorts == [8612] }) {
+        let newBlock = "server {\n    listen 8613;\n    server_name single.local;\n    location / {\n        root /tmp/single-c;\n    }\n}\n"
+        _ = try NginxConfigManager.apply(.update(project: added, newBlockText: newBlock), nginxBinary: fakeApplyNginx.path, mainConfigPath: singleURL.path, isRunning: false)
+        let afterUpdate = (try? String(contentsOf: singleURL, encoding: .utf8)) ?? ""
+        let updatedProjects = NginxConfigParser.parseProjects(content: afterUpdate, sourceFile: singleURL.path)
+        checkEqual(Set(updatedProjects.flatMap(\.listenPorts)), Set([8611, 8613]), "单行 http 新增的项目可编辑")
+        if let updated = updatedProjects.first(where: { $0.listenPorts == [8613] }) {
+            _ = try NginxConfigManager.apply(.delete(project: updated), nginxBinary: fakeApplyNginx.path, mainConfigPath: singleURL.path, isRunning: false)
+            let afterDelete = (try? String(contentsOf: singleURL, encoding: .utf8)) ?? ""
+            let remaining = NginxConfigParser.parseProjects(content: afterDelete, sourceFile: singleURL.path)
+            checkEqual(remaining.count, 1, "单行 http 新增的项目可删除")
+            checkEqual(remaining.first?.listenPorts, [8611], "单行 http 删除后保留原项目")
+            check(afterDelete.contains("include extra.conf;"), "单行 http 删除后 include 保留")
+        } else {
+            check(false, "应能解析到单行 http 中更新后的项目")
+        }
+    } else {
+        check(false, "应能解析到单行 http 中新增的项目")
+    }
+} catch {
+    check(false, "单行 http 新增/编辑/删除失败", "\(error)")
 }
 
 // MARK: - 汇总

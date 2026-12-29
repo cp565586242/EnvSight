@@ -73,6 +73,7 @@ struct PendingAction: Identifiable {
         case switchRegistry(target: RegistryPreset, currentName: String, currentURL: String)
         case service(service: ServiceInfo, action: ServiceAction)
         case package(PackageOperation, message: String)
+        case nginx(NginxConfigOperation)
     }
 
     let id = UUID()
@@ -87,6 +88,8 @@ struct PendingAction: Identifiable {
         case .service(let service, let action):
             return "\(action.title)：\(service.displayName)"
         case .package(let operation, _):
+            return operation.title
+        case .nginx(let operation):
             return operation.title
         }
     }
@@ -120,6 +123,8 @@ struct PendingAction: Identifiable {
             }
         case .package(_, let message):
             return message
+        case .nginx(let operation):
+            return operation.confirmMessage
         }
     }
 
@@ -135,6 +140,8 @@ struct PendingAction: Identifiable {
             }
         case .package(let operation, _):
             return operation.confirmTitle
+        case .nginx(let operation):
+            return operation.confirmTitle
         }
     }
 
@@ -143,6 +150,8 @@ struct PendingAction: Identifiable {
         case .service(_, let action):
             return action == .stop
         case .package(let operation, _):
+            return operation.isDestructive
+        case .nginx(let operation):
             return operation.isDestructive
         default:
             return false
@@ -161,6 +170,8 @@ struct PendingAction: Identifiable {
             }
         case .package(let operation, _):
             return operation.symbol
+        case .nginx(let operation):
+            return operation.symbol
         }
     }
 
@@ -173,6 +184,8 @@ struct PendingAction: Identifiable {
         case .service(let service, let action):
             return "brew services \(action.rawValue) \(service.name)"
         case .package(let operation, _):
+            return operation.auditLabel
+        case .nginx(let operation):
             return operation.auditLabel
         }
     }
@@ -196,6 +209,8 @@ final class AppState: ObservableObject {
     @Published var toast: ToastMessage?
     @Published var pendingAction: PendingAction?
     @Published var isPerformingAction = false
+    /// 非 nil 时显示 Nginx 项目的新增/编辑浮层。
+    @Published var nginxEditor: NginxEditorContext?
 
     let packageCenter = PackageCenterModel()
 
@@ -388,6 +403,42 @@ final class AppState: ObservableObject {
 
     func requestServiceAction(_ service: ServiceInfo, _ action: ServiceAction) {
         pendingAction = PendingAction(kind: .service(service: service, action: action))
+    }
+
+    // MARK: - Nginx 项目
+
+    func openNginxEditor(_ mode: NginxEditorContext.Mode) {
+        nginxEditor = NginxEditorContext(mode: mode)
+    }
+
+    func closeNginxEditor() {
+        nginxEditor = nil
+    }
+
+    /// 表单校验通过后，关闭编辑浮层并弹出统一的中文确认浮层。
+    func submitNginxOperation(_ operation: NginxConfigOperation) {
+        nginxEditor = nil
+        pendingAction = PendingAction(kind: .nginx(operation))
+    }
+
+    func requestNginxDelete(_ project: NginxProject) {
+        pendingAction = PendingAction(kind: .nginx(.delete(project: project)))
+    }
+
+    /// 在默认浏览器打开该 server 项目对应的本地地址（http/https）。
+    func openNginxProjectInBrowser(_ project: NginxProject) {
+        guard let urlString = project.browserURLString,
+              let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            let message = project.browserURLString == nil
+                ? "该项目没有可通过浏览器访问的 HTTP/HTTPS 监听（仅 Unix socket 或 QUIC）。"
+                : "无法从 server 配置生成有效的访问地址。"
+            showToast(.error, title: "无法打开项目", message: message)
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     // MARK: - 安装中心
@@ -756,6 +807,37 @@ final class AppState: ObservableObject {
                 }
                 ActionLogger.log(action: pending.auditLabel, success: false, detail: result.output.isEmpty ? "exit=\(result.status)" : result.output)
                 throw ServiceExecutionError(message: "\(operation.title) 失败：\(result.summary)。完整输出见 ~/Library/Logs/EnvSight/actions.log", alreadyLogged: true)
+
+            case .nginx(let operation):
+                guard let snapshot, let nginx = snapshot.nginx else {
+                    throw ServiceExecutionError(message: "尚未完成扫描或未检测到 Nginx，无法定位配置文件")
+                }
+                let result = try NginxConfigManager.apply(
+                    operation,
+                    nginxBinary: nginx.binaryPath,
+                    mainConfigPath: nginx.configPath,
+                    isRunning: snapshot.service(named: "nginx")?.isRunning ?? nginx.isRunning
+                )
+                ActionLogger.log(
+                    action: pending.auditLabel,
+                    success: true,
+                    detail: "file=\(result.touchedFile) backup=\(result.backupPath ?? "none") reloaded=\(result.reloaded)"
+                )
+                var message: String
+                switch operation {
+                case .add(let draft, _):
+                    message = "已新增 Nginx 项目 \(draft.serverName.trimmingCharacters(in: .whitespaces))（端口 \(draft.port)）"
+                case .update(let project, _):
+                    message = "已保存 Nginx 项目 \(project.displayName) 的配置"
+                case .delete(let project):
+                    message = "已删除 Nginx 项目 \(project.displayName)"
+                }
+                if let note = result.reloadNote {
+                    message += "。" + note
+                } else if result.reloaded {
+                    message += "，Nginx 已自动重载生效。"
+                }
+                return .success(message)
             }
         } catch {
             return .failure(error)

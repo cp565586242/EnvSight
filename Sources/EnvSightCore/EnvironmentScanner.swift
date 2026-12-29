@@ -79,6 +79,13 @@ public enum EnvironmentScanner {
             warnings.append(registryError)
         }
 
+        // 7. Nginx 配置项目（仅在检测到 Nginx 时解析）
+        progress?("解析 Nginx 项目配置")
+        let nginxBinary = tools.first(where: { $0.id == "nginx" })?.primaryInstallation?.path
+            ?? ExecutableLocator.find("nginx", inPath: shell.raw)
+        let nginxRunning = services.first(where: { $0.name == "nginx" })?.isRunning ?? false
+        let nginxInfo = NginxConfigScanner.scan(binaryPath: nginxBinary, isRunning: nginxRunning)
+
         return ScanSnapshot(
             scannedAt: Date(),
             duration: Date().timeIntervalSince(startedAt),
@@ -100,7 +107,8 @@ public enum EnvironmentScanner {
             brewFormulaCount: brewScan.formulae.count,
             brewLibraryCount: built.brewLibraryCount,
             customCommandCount: built.customCommandCount,
-            brewFormulae: brewScan.formulae
+            brewFormulae: brewScan.formulae,
+            nginx: nginxInfo
         )
     }
 

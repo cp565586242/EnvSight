@@ -17,6 +17,10 @@ struct ToolDetailView: View {
                     serviceCard(service)
                 }
 
+                if tool.id == "nginx" {
+                    NginxProjectsSection()
+                }
+
                 if tool.id == "node" || tool.id == "nvm" {
                     versionsBanner
                 }

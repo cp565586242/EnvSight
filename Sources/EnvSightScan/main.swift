@@ -33,6 +33,10 @@ if wantsJSON {
     }
     lines.append("Homebrew：\(snapshot.brewInstalled ? (snapshot.brewVersion ?? "已安装") : "未安装") · \(snapshot.brewFormulaCount) 个公式 · \(snapshot.brewLibraryCount) 个库/依赖组件")
     lines.append("后台服务：\(snapshot.runningServices.count)/\(snapshot.services.count) 运行中" + (snapshot.services.isEmpty ? "" : " · " + snapshot.services.map { "\($0.displayName)=\($0.statusTitle)" }.joined(separator: "、")))
+    if let nginx = snapshot.nginx, let configPath = nginx.configPath {
+        let projectNames = nginx.projects.map(\.displayName).joined(separator: "、")
+        lines.append("Nginx 项目：\(nginx.projects.count) 个" + (projectNames.isEmpty ? "" : " · \(projectNames)") + " · \(configPath)")
+    }
     if snapshot.nvm.isInstalled {
         let versions = snapshot.nvm.versions.map { "\($0.version)\($0.isActive ? "（当前）" : "")\($0.isDefault ? "（默认）" : "")" }.joined(separator: "、")
         lines.append("nvm：\(snapshot.nvm.versions.count) 个 Node 版本 · \(versions) · 默认 \(snapshot.nvm.defaultVersion ?? "未设置")")
